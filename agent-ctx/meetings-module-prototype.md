@@ -3,25 +3,41 @@
 ## Task
 Build the fully functional, interactive, responsive Meetings Module prototype
 (all screens, shared data model, CRUD, localStorage) matching the approved
-HTML prototype + reference screenshots; push to this repo; deploy standalone
-to Vercel for review.
+HTML prototype + reference screenshots; deliver INSIDE the main HRMS app on
+the `main` branch so the repo's Vercel GitHub integration deploys it with
+the regular Production build. No separate branches, no separate Vercel
+projects.
 
-## Work Done
-- Built self-contained Next.js 16 app under `meetings-module/` (own package.json
-  + lockfile; Vercel rootDirectory = meetings-module).
-- Shared store `src/lib/store.ts` + `types.ts` + `seed.ts` (dates relative to
-  today) + `DataProvider.tsx` — one source of truth; every mutation refreshes
-  KPIs, calendar, upcoming list, rooms, minutes, action items on every screen.
-- Screens: Dashboard, Schedule Meeting, Book Meeting Room, View Meeting
-  Minutes, Track Action Items, All Meetings, All Meeting Rooms (+ module
-  overview home). Global search + notifications dropdown + Back/Forward nav.
-- Responsive fixes: topbar collapse ≤640px (hide AI Center / brand text),
-  screen-2col/3col + br-row1/br-row2 minmax(0,1fr) stacking, tbl-wrap around
-  minutes tables, card-head wrap, meet-meta wrap + hide redundant row buttons
-  ≤640px.
-- Verified: prod build clean (9 prerendered routes); 390/820/1440 no overflow;
-  browser E2E (schedule meeting → KPI updates live); VLM visual PASS.
+## Integration (this pass)
+- Module mounted at `/meetings/*` in the root app (top-level route group,
+  own layout — renders its own approved shell: sidebar + topbar + toasts).
+  Login-free for prototype review; also surfaced in the main HRMS sidebar
+  under Collaboration → Meetings (navData, reuses `collaboration` moduleKey
+  so no role/tenant gating changes).
+- `src/lib/meetings/` — shared store + types + seed (dates relative to
+  today) + utils. One source of truth; every mutation refreshes KPIs,
+  calendar, upcoming list, rooms, minutes, action items on every screen.
+- `src/components/meetings/` — module UI components (8 screens' worth:
+  dashboard KPIs/calendar/insights, schedule form, book-room, minutes,
+  action items, all meetings, all rooms). Room images under `public/rooms/`.
+- `src/app/meetings/meetings.css` — the approved design system, ported from
+  the standalone prototype and machine-scoped under `.meetings-root` (every
+  rule, incl. @media) so nothing leaks into the host Tailwind v4 app, and
+  the host's global styles cannot restyle the module. Keyframe renamed
+  `mtn-tin` for name-collision safety.
+- The earlier standalone `meetings-module/` sub-app (Vercel rootDirectory
+  target) was removed: it duplicated this integration and served the
+  separate-deployment approach we are not using anymore.
+- Cross-module sidebar links inside the module shell now point at the real
+  HRMS routes (/dashboard, /modules, /collaboration/*, /docs, /email,
+  /notifications, ...).
+
+## Screens
+Dashboard (nav + banner + 4 dynamic KPI cards + Upcoming/Quick Actions/
+Rooms + calendar + insights), Schedule Meeting, Book Meeting Room,
+View Meeting Minutes, Track Action Items, All Meetings, All Meeting Rooms.
+Global search + notifications dropdown + Back/Forward nav.
 
 ## Result
-- `meetings-module/` committed on main; deployed as dedicated Vercel project
-  (login-free preview URL) while the main HRMS app at repo root is untouched.
+- One `main` branch; single Production deployment of the repo root builds
+  the whole HRMS + the Meetings module at `/meetings`.

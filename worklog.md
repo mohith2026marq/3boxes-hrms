@@ -6145,3 +6145,21 @@ overflow (fixed: topbar collapse, screen-2col/3col minmax(0,1fr) mobile stacking
 book-room grid classes, minutes tables wrapped in tbl-wrap, card-head wrap,
 meet-meta wrap); E2E via browser: schedule meeting → KPI updates; VLM visual
 check PASS. Deployed to Vercel as its own project; main HRMS app untouched.
+
+## 2026-12-10 — Meetings module integrated into the main app (main branch only)
+
+Per updated workflow instructions: no feature branches, no separate Vercel
+projects; everything on `main`, deployed by the repo's Vercel GitHub
+integration (production branch: main, repo root).
+
+- Ported the approved meetings prototype INTO the root HRMS app:
+  /meetings/* routes (own layout + own shell, login-free), shared store at
+  src/lib/meetings/, components at src/components/meetings/, design system
+  scoped under .meetings-root in src/app/meetings/meetings.css.
+- Surfaced in HRMS sidebar: Collaboration → Meetings (moduleKey
+  'collaboration', no gating changes). Sidebar cross-links point to real
+  HRMS routes.
+- Removed meetings-module/ standalone sub-app (separate-deployment vehicle;
+  superseded by the in-app integration above).
+- Local `next build --webpack` + runtime smoke test of all 7 routes before
+  pushing; Vercel auto-deploys main.

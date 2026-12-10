@@ -918,6 +918,7 @@ export const navSections: NavSection[] = [
       { label: 'Communication', href: '#comm-divider', icon: <FiMessageCircle className="w-3.5 h-3.5" />, isDivider: true },
       { label: 'Chat', href: '/collaboration/chat', icon: <FiMessageCircle className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
       { label: 'Calls', href: '/collaboration/calls', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
+      { label: 'Meetings', href: '/meetings', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
       { label: 'Calendar', href: '/calendar', icon: <FiCalendar className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
       { label: 'Email', href: '/email', icon: <FiMail className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
 
