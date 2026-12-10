@@ -6120,3 +6120,28 @@ reflects in unified meta. Browser-verified: all 7 tabs, invite popup send, revie
 BGV popup initiate, create-employee popup hire (Marq002), reports (Access shows Full + Not Full),
 settings saves, old-route redirects, mobile 390px. NOTE: dev server OOM-killed repeatedly at
 ~2.3GB RSS — close the agent-browser session and restart via the script when resuming.
+
+── MEETINGS MODULE PROTOTYPE (2026-12-10) ──
+Added meetings-module/ — a fully functional, interactive, responsive Meetings
+Module prototype matching the approved HTML prototype + reference screenshots.
+Self-contained Next.js 16 app (own package.json; Vercel project rootDirectory =
+meetings-module so it deploys standalone for login-free review).
+
+Screens: Meetings Dashboard (banner + 4 dynamic KPI cards + upcoming list +
+quick actions + rooms carousel + calendar Day/Week/Month/Year + today panel +
+insights), Schedule Meeting (validated form, suggested slots, room availability),
+Book Meeting Room (filters, room grid, overlap prevention, reservations),
+View Meeting Minutes (tabs, create/edit, attachments, download), Track Action
+Items (stats, filters, transitions, progress ring, analytics), All Meetings
+(search/filters/reschedule/cancel), All Meeting Rooms (live availability,
+booking history). Global search, notifications from store, browser Back/Forward.
+
+Data: ONE shared store (src/lib/store.ts, localStorage) — every mutation
+re-verifies KPIs/calendar/lists on all screens; seed dates relative to today;
+backend-ready narrow method API. No env vars required.
+
+Verified: prod build clean (9 routes prerendered); responsive 390/820/1440 no
+overflow (fixed: topbar collapse, screen-2col/3col minmax(0,1fr) mobile stacking,
+book-room grid classes, minutes tables wrapped in tbl-wrap, card-head wrap,
+meet-meta wrap); E2E via browser: schedule meeting → KPI updates; VLM visual
+check PASS. Deployed to Vercel as its own project; main HRMS app untouched.
