@@ -12,7 +12,7 @@ import React, { useRef, useState } from 'react';
 import { FilePlus2, X, UploadCloud, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useApp } from './DataProvider';
 import type { Attachment } from '@/lib/meetings/types';
-import { ATTACHMENT_ACCEPT, extKind, fmtBytes } from '@/lib/meetings/utils';
+import { ATTACHMENT_ACCEPT } from '@/lib/meetings/utils';
 
 interface UploadingFile {
   key: string;

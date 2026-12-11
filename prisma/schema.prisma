@@ -8690,6 +8690,134 @@ model EmailMessage {
   @@index([toEmployeeId])
 }
 
+// ─── Meetings Module (Meetings & Collaboration) ────────────
+// Backs the /meetings/* screens: dashboard, all meetings, schedule meeting,
+// book meeting room, meeting rooms, minutes, action items, calendar,
+// insights. Follows the module's shared data model; every screen reads and
+// writes these tables through /api/meetings (single consolidated route).
+// JSON arrays are stored as String columns (JSON.stringify at the API
+// boundary) — same convention as CalendarEvent.attendees / TodoTask.tags.
+
+model MeetingRoom {
+  id          String   @id @default(cuid())
+  name        String
+  capacity    Int      @default(8)
+  facilities  String?  // JSON array of facility names
+  image       String?
+  description String?
+  location    String?
+  isActive    Boolean  @default(true)
+  companyId   String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([companyId])
+}
+
+model Meeting {
+  id            String   @id @default(cuid())
+  title         String
+  description   String   @default("")
+  agenda        String   @default("")
+  notes         String   @default("")
+  date          DateTime
+  startTime     String   // "HH:MM" 24h
+  endTime       String   // "HH:MM" 24h
+  type          String   @default("online") // online | in-person | hybrid
+  status        String   @default("scheduled") // scheduled | completed | cancelled
+  organizerId   String?  // Employee.id
+  participants  String?  // JSON array of Employee.id
+  attendance    String?  // JSON array of { employeeId, status }
+  department    String?
+  roomId        String?  // MeetingRoom.id
+  meetingLink   String?
+  attachments   String?  // JSON array of attachment metadata
+  companyId     String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([organizerId])
+  @@index([roomId])
+  @@index([date])
+  @@index([companyId])
+}
+
+model RoomBooking {
+  id          String   @id @default(cuid())
+  roomId      String   // MeetingRoom.id
+  date        DateTime
+  startTime   String   // "HH:MM" 24h
+  endTime     String   // "HH:MM" 24h
+  purpose     String
+  bookedById  String?  // Employee.id
+  sendInvite  Boolean  @default(true)
+  meetingId   String?  // linked Meeting.id when the reservation came from a meeting
+  companyId   String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([roomId, date])
+  @@index([bookedById])
+  @@index([companyId])
+}
+
+model MeetingMinutes {
+  id          String   @id @default(cuid())
+  meetingId   String
+  summary     String
+  keyPoints   String?  // JSON array of strings
+  decisions   String?  // JSON array of strings
+  attachments String?  // JSON array of attachment metadata
+  companyId   String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([meetingId])
+}
+
+model MeetingActionItem {
+  id           String    @id @default(cuid())
+  title        String
+  meetingId    String?   // linked Meeting.id
+  assignedToId String?   // Employee.id
+  department   String?
+  dueDate      DateTime
+  priority     String    @default("medium")  // high | medium | low
+  status       String    @default("pending") // pending | in-progress | completed
+  description  String    @default("")
+  companyId    String?
+
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([assignedToId])
+  @@index([meetingId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([companyId])
+}
+
+model MeetingAttachment {
+  id           String   @id @default(cuid())
+  fileName     String
+  mimeType     String?
+  fileSize     Int      @default(0)
+  dataUrl     String   // base64 data URL — same storage architecture as onboarding documents
+  uploadedById String?  // Employee.id
+  meetingId    String?
+  minutesId    String?
+  companyId    String?
+
+  createdAt     DateTime @default(now())
+
+  @@index([meetingId])
+  @@index([minutesId])
+}
+
 // ─── Todo Tasks ────────────────────────────────────────────
 model TodoTask {
   id            String   @id @default(cuid())

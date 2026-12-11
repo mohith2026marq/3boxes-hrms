@@ -35,14 +35,14 @@ export default function ScheduleMeeting() {
   const slots = suggestedSlots(db);
   const free = slots.map((s) => slotFree(db, s.date, s.startTime, s.endTime));
 
-  const submit = () => {
+  const submit = async () => {
     const errs = validate(f);
     setErrors(errs);
     if (Object.keys(errs).length > 0) {
       return;
     }
     const input = toMeetingInput(f);
-    const created = actions.createMeeting(input);
+    const created = await actions.createMeeting(input);
     if (created) {
       setDone({ title: created.title, date: created.date, time: fmtRange(created.startTime, created.endTime) });
     }

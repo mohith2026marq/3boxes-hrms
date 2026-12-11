@@ -71,13 +71,13 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
     setEditing(true);
   };
 
-  const save = () => {
+  const save = async () => {
     if (!form) return;
     if (Object.keys(errs).length > 0) {
       toast('Please fix the highlighted fields', 'error');
       return;
     }
-    const updated = actions.updateMeeting(live.id, toMeetingInput(form));
+    const updated = await actions.updateMeeting(live.id, toMeetingInput(form));
     if (updated) setEditing(false);
   };
 

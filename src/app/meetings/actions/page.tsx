@@ -405,12 +405,12 @@ function TrackActionItems() {
         <ActionEditor
           item={editor.item}
           onClose={() => setEditor(null)}
-          onSubmit={(input) => {
+          onSubmit={async (input) => {
             if (editor.item) {
-              const ok = actions.updateActionItem(editor.item.id, input);
+              const ok = await actions.updateActionItem(editor.item.id, input);
               if (ok) setEditor(null);
             } else {
-              const ok = actions.createActionItem(input);
+              const ok = await actions.createActionItem(input);
               if (ok) setEditor(null);
             }
           }}

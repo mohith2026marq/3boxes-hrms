@@ -75,7 +75,7 @@ function BookMeetingRoom() {
       .sort((a, b) => a.b.startTime.localeCompare(b.b.startTime));
   }, [db, fltDate]);
 
-  const confirm = () => {
+  const confirm = async () => {
     if (!selRoom) return;
     const input = {
       roomId: selRoom,
@@ -87,13 +87,13 @@ function BookMeetingRoom() {
       bookedById: db!.currentUserId,
     };
     if (editing) {
-      const ok = actions.updateBooking(editing, input);
+      const ok = await actions.updateBooking(editing, input);
       if (ok) {
         setEditing(null);
         setSelRoom(null);
       }
     } else {
-      const ok = actions.createBooking(input);
+      const ok = await actions.createBooking(input);
       if (ok) setSelRoom(null);
     }
   };

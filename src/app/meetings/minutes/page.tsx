@@ -526,7 +526,7 @@ function MinutesEditor({
   const [atts, setAtts] = useState(initial?.attachments ?? []);
   const [err, setErr] = useState('');
 
-  const save = () => {
+  const save = async () => {
     if (!meetingId) {
       setErr('Select the meeting these minutes belong to.');
       return;
@@ -543,10 +543,10 @@ function MinutesEditor({
       attachments: atts,
     };
     if (initial) {
-      const ok = actions.updateMinutes(initial.id, input);
+      const ok = await actions.updateMinutes(initial.id, input);
       if (ok) onClose();
     } else {
-      const ok = actions.createMinutes(input);
+      const ok = await actions.createMinutes(input);
       if (ok) onClose();
     }
   };

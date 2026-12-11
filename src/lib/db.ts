@@ -139,6 +139,9 @@ function createFallbackProxy(): PrismaClient {
         'socialPost', 'socialComment', 'socialLike',
         // Calendar
         'calendarEvent',
+        // Meetings module (Meetings & Collaboration)
+        'meetingRoom', 'meeting', 'roomBooking',
+        'meetingMinutes', 'meetingActionItem', 'meetingAttachment',
       ]
 
       if (modelNames.includes(prop)) {
