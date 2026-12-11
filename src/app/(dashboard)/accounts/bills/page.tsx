@@ -2,24 +2,17 @@
 
 import { useState } from 'react';
 import {
-  FiFileText, FiPlus, FiSearch, FiX, FiDollarSign, FiCalendar, FiEye, FiEdit2,
+  FiFileText, FiSearch, FiDollarSign, FiPlus,
 } from 'react-icons/fi';
-import toast from 'react-hot-toast';
-import { useAuthStore } from '@/store/authStore';
 
-const demoBills: Array<{ id: string; vendor: string; amount: number; date: string; dueDate: string; status: string; category: string }> = [];
-
-function getStatusBadge(status: string) {
-  const map: Record<string, string> = { Draft: 'thb-badge thb-badge-info', Pending: 'thb-badge thb-badge-warning', Paid: 'thb-badge thb-badge-success', Overdue: 'thb-badge thb-badge-error' };
-  return map[status] || 'thb-badge thb-badge-info';
-}
+/* W2B-ACCOUNTS — honesty fix: no bills backend exists (no /api/accounts, no
+   vendor-bill store). The fabricated ₹ stat row and demo bill table were
+   removed; the table keeps its headers with zero rows + an empty-state row.
+   The "New Bill" modal was pure theater (nothing was ever saved) — the button
+   now honestly says there is no backend. */
 
 export default function AccountsBillsPage() {
-  const { user } = useAuthStore();
   const [searchTerm, setSearchTerm] = useState('');
-  const [showCreateModal, setShowCreateModal] = useState(false);
-
-  const filtered = demoBills.filter(b => b.vendor.toLowerCase().includes(searchTerm.toLowerCase()) || b.id.toLowerCase().includes(searchTerm.toLowerCase()));
 
   return (
     <div className="space-y-6">
@@ -28,23 +21,24 @@ export default function AccountsBillsPage() {
           <h1 className="text-xl font-bold text-thb-text-primary">Bills (Accounts Payable)</h1>
           <p className="text-sm text-thb-text-secondary mt-1">Manage vendor bills and payments</p>
         </div>
-        <button onClick={() => setShowCreateModal(true)} className="flex items-center gap-2 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium">
+        <button
+          disabled
+          title="No accounting backend configured yet — bills cannot be created here"
+          className="flex items-center gap-2 px-4 py-2 bg-green-500 text-white rounded-lg text-sm font-medium opacity-60 cursor-not-allowed"
+        >
           <FiPlus className="w-4 h-4" /> New Bill
         </button>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {[
-          { label: 'Total Bills', value: '₹3.69L', color: 'text-green-600' },
-          { label: 'Paid', value: '₹0.85L', color: 'text-emerald-600' },
-          { label: 'Pending', value: '₹1.44L', color: 'text-amber-600' },
-          { label: 'Overdue', value: '₹0.45L', color: 'text-red-600' },
-        ].map(s => (
-          <div key={s.label} className="thb-card p-4">
-            <p className={`text-lg font-bold ${s.color}`}>{s.value}</p>
-            <p className="text-xs text-thb-text-secondary">{s.label}</p>
-          </div>
-        ))}
+      {/* Honest empty state — replaces the fabricated ₹ stat cards */}
+      <div className="thb-card p-6 text-center">
+        <FiDollarSign className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+        <p className="text-thb-text-secondary font-medium">
+          No bills yet — this module has no accounting backend configured yet
+        </p>
+        <p className="text-sm text-thb-text-muted mt-1">
+          Connect an accounting integration under Settings to get started
+        </p>
       </div>
 
       <div className="relative max-w-xs">
@@ -66,49 +60,20 @@ export default function AccountsBillsPage() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map(bill => (
-              <tr key={bill.id} className="border-b border-slate-50 hover:bg-slate-50/50">
-                <td className="py-3 px-4 font-mono text-green-600 font-medium">{bill.id}</td>
-                <td className="py-3 px-4 text-thb-text-primary">{bill.vendor}</td>
-                <td className="py-3 px-4 text-thb-text-secondary">{bill.category}</td>
-                <td className="py-3 px-4 text-right font-medium">₹{bill.amount.toLocaleString()}</td>
-                <td className="py-3 px-4 text-thb-text-secondary">{bill.dueDate}</td>
-                <td className="py-3 px-4 text-center"><span className={getStatusBadge(bill.status)}>{bill.status}</span></td>
-                <td className="py-3 px-4 text-center">
-                  <div className="flex items-center justify-center gap-1">
-                    <button className="p-1.5 rounded-lg text-slate-400 hover:text-green-500 hover:bg-green-50"><FiEye className="w-3.5 h-3.5" /></button>
-                    {bill.status !== 'Paid' && <button onClick={() => toast.success('Payment scheduled')} className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-500 hover:bg-emerald-50"><FiDollarSign className="w-3.5 h-3.5" /></button>}
-                    <button className="p-1.5 rounded-lg text-slate-400 hover:text-amber-500 hover:bg-amber-50"><FiEdit2 className="w-3.5 h-3.5" /></button>
-                  </div>
-                </td>
-              </tr>
-            ))}
+            <tr>
+              <td colSpan={7} className="px-4 py-12 text-center">
+                <FiFileText className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+                <p className="text-thb-text-secondary font-medium">
+                  No bills yet — this module has no accounting backend configured yet
+                </p>
+                <p className="text-sm text-thb-text-muted mt-1">
+                  Connect an accounting integration under Settings to get started
+                </p>
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>
-
-      {showCreateModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setShowCreateModal(false)}>
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-5 border-b border-slate-100">
-              <h3 className="text-lg font-bold text-thb-text-primary">New Bill</h3>
-              <button onClick={() => setShowCreateModal(false)} className="p-2 rounded-lg hover:bg-slate-100"><FiX className="w-5 h-5 text-slate-400" /></button>
-            </div>
-            <div className="p-5 space-y-3">
-              <div><label className="block text-sm font-medium text-thb-text-secondary mb-1">Vendor</label><input type="text" placeholder="Vendor name" className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/20" /></div>
-              <div className="grid grid-cols-2 gap-3">
-                <div><label className="block text-sm font-medium text-thb-text-secondary mb-1">Amount</label><input type="number" placeholder="0" className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/20" /></div>
-                <div><label className="block text-sm font-medium text-thb-text-secondary mb-1">Due Date</label><input type="date" className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/20" /></div>
-              </div>
-              <div><label className="block text-sm font-medium text-thb-text-secondary mb-1">Category</label><select className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/20"><option>IT Services</option><option>Supplies</option><option>Insurance</option><option>Marketing</option><option>Consulting</option></select></div>
-            </div>
-            <div className="flex gap-3 p-5 border-t border-slate-100">
-              <button onClick={() => setShowCreateModal(false)} className="flex-1 px-4 py-2 border border-slate-200 rounded-lg text-sm font-medium hover:bg-slate-50">Cancel</button>
-              <button onClick={() => { setShowCreateModal(false); toast.success('Bill created'); }} className="flex-1 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium">Create Bill</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

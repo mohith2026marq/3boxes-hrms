@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function CRMSettingsPage() {
   const { user } = useAuthStore();
@@ -29,13 +30,37 @@ export default function CRMSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'crm') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('crm')
+      .then((values) => {
+        if (cancelled) return;
+        if ('autoAssignLeads' in values) setAutoAssignLeads(values.autoAssignLeads === 'true');
+        if ('leadScoring' in values) setLeadScoring(values.leadScoring === 'true');
+        if ('dealAutoArchival' in values) setDealAutoArchival(values.dealAutoArchival === 'true');
+        if ('emailTracking' in values) setEmailTracking(values.emailTracking === 'true');
+        if ('autoFollowUp' in values) setAutoFollowUp(values.autoFollowUp === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('crm', {
+        autoAssignLeads,
+        leadScoring,
+        dealAutoArchival,
+        emailTracking,
+        autoFollowUp,
+      });
       toast.success('CRM settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

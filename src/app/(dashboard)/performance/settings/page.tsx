@@ -20,7 +20,7 @@ export default function PerformanceSettingsPage() {
         <p className="text-thb-text-secondary mt-1">Configure review cycles, appraisal methods, and feedback settings</p>
       </div>
 
-      <ModuleSettingsPanel sections={performanceSections} />
+      <ModuleSettingsPanel sections={performanceSections} category="performance" />
     </div>
   );
 }

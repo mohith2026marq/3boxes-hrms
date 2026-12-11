@@ -133,7 +133,7 @@ function AllRooms() {
             <div style={{ flex: 1, minWidth: 200 }}>
               <div className="drow">
                 <span className="k"><MapPin size={13} /> Location</span>
-                <span className="v">Floor 2 · {room.name}</span>
+                <span className="v">{room.location ? `${room.location} · ${room.name}` : room.name}</span>
               </div>
               <div className="drow">
                 <span className="k"><Users size={13} /> Capacity</span>

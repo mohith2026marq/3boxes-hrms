@@ -30,6 +30,7 @@ import {
 import toast from 'react-hot-toast';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 import ModuleTips from '@/components/ModuleTips';
 import ModuleWorkflow from '@/components/ModuleWorkflow';
 // BulkImportTab was moved to /employees/bulk-import in Task 60 (no longer used here)
@@ -1070,7 +1071,7 @@ function SmtpConfigTab() {
             </div>
             <div>
               <p className="text-sm font-medium text-thb-text-primary">{user?.name || 'User'}</p>
-              <p className="text-xs text-thb-text-muted">{user?.email || user?.employee?.email || 'No email on file'}</p>
+              <p className="text-xs text-thb-text-muted">{user?.email || (user?.employee as { email?: string } | null | undefined)?.email || 'No email on file'}</p>
             </div>
             {config.emailIntegrationEnabled && (
               <span className="ml-auto px-2.5 py-1 rounded-full bg-green-50 text-green-600 text-xs font-medium flex items-center gap-1">
@@ -1211,6 +1212,29 @@ function SettingsContent() {
     return { email: true, leave: true, payroll: true, recruitment: true, workflow: true, system: true };
   });
 
+  /* Load persisted notification preferences (category 'notifications') on
+     mount; falls back to the localStorage values if the API fails. */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('notifications')
+      .then((values) => {
+        if (cancelled) return;
+        setNotifPrefs((prev) => ({
+          ...prev,
+          ...(values.email_notifications !== undefined ? { email: values.email_notifications === 'true' } : {}),
+          ...(values.email_leave !== undefined ? { leave: values.email_leave === 'true' } : {}),
+          ...(values.email_payroll !== undefined ? { payroll: values.email_payroll === 'true' } : {}),
+          ...(values.email_recruitment !== undefined ? { recruitment: values.email_recruitment === 'true' } : {}),
+          ...(values.email_workflow !== undefined ? { workflow: values.email_workflow === 'true' } : {}),
+          ...(values.email_system !== undefined ? { system: values.email_system === 'true' } : {}),
+        }));
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load notification preferences');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   /* Load settings from localStorage on mount */
   useEffect(() => {
     const stored = loadSettings();
@@ -1335,12 +1359,21 @@ function SettingsContent() {
   };
 
   /* Save notification preferences */
-  const handleSaveNotifPrefs = () => {
+  const handleSaveNotifPrefs = async () => {
     try {
+      // Persist for real under category 'notifications' (email_* keys).
+      await saveModuleSettings('notifications', {
+        email_notifications: notifPrefs.email,
+        email_leave: notifPrefs.leave,
+        email_payroll: notifPrefs.payroll,
+        email_recruitment: notifPrefs.recruitment,
+        email_workflow: notifPrefs.workflow,
+        email_system: notifPrefs.system,
+      });
       localStorage.setItem('3boxes_notif_prefs', JSON.stringify(notifPrefs));
       toast.success('Notification preferences saved');
-    } catch {
-      toast.error('Failed to save preferences');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save preferences');
     }
   };
 

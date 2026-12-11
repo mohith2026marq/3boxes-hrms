@@ -14,6 +14,7 @@ import {
   FiZap,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
+import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/authStore';
 import ModuleTips from '@/components/ModuleTips';
 import ModuleWorkflow from '@/components/ModuleWorkflow';
@@ -105,7 +106,9 @@ const notificationsWorkflowSteps = [
 ];
 
 /* ── Component ── */
+
 export default function NotificationsPage() {
+  const router = useRouter();
   const { user } = useAuthStore();
   void user;
 
@@ -311,7 +314,7 @@ export default function NotificationsPage() {
           filteredNotifications.map(n => (
             <div
               key={n.id}
-              onClick={() => !n.isRead && handleMarkRead(n.id)}
+              onClick={() => { if (!n.isRead) handleMarkRead(n.id); if (n.link) { try { router.push(n.link); } catch { /* ignore malformed links */ } } }}
               className={`thb-card border-l-4 ${getBorderColor(n.type)} transition-all cursor-pointer hover:shadow-md ${!n.isRead ? 'bg-green-50/40 border-l-4' : 'bg-white'}`}
             >
               <div className="p-4">

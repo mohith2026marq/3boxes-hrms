@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
 import { useCompanyContextStore } from '@/store/companyContextStore';
@@ -22,6 +22,7 @@ import {
   FiMail,
 } from 'react-icons/fi';
 import { sanitizeSearch } from '@/lib/validators';
+import { getAuthHeaders } from '@/lib/token-storage';
 
 // ─── Types ───────────────────────────────────────────────────────
 
@@ -30,6 +31,15 @@ type FolderId = 'inbox' | 'starred' | 'sent' | 'drafts' | 'archive' | 'trash';
 interface EmailAttachment {
   name: string;
   size: string;
+  type: string;
+  url?: string;
+}
+
+// W4 — compose attachment metadata (name/size/type only; the file content
+// itself is not uploaded — recipients honestly see “content not stored”).
+interface ComposeAttachmentMeta {
+  name: string;
+  size: number;
   type: string;
 }
 
@@ -90,11 +100,6 @@ interface EmailMessage {
   companyId?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
 // ─── Avatar Color Helper ─────────────────────────────────────────
@@ -178,6 +183,7 @@ function mapApiEmail(msg: EmailMessage): Email {
       name: a.name || a.filename || 'Attachment',
       size: a.size ? `${Math.round(a.size / 1024)} KB` : '—',
       type: a.type || a.mimetype?.split('/').pop() || 'file',
+      url: a.url || a.link || a.downloadUrl || a.href || undefined,
     })),
     label,
     labelColor: getLabelColor(label),
@@ -236,6 +242,14 @@ export default function EmailPage() {
   const [composeCC, setComposeCC] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeBody, setComposeBody] = useState('');
+  const [composeAttachments, setComposeAttachments] = useState<ComposeAttachmentMeta[]>([]);
+  const composeFileRef = useRef<HTMLInputElement>(null);
+
+  // Quick reply + honest send/draft states (W4)
+  const [quickReply, setQuickReply] = useState('');
+  const [quickSending, setQuickSending] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
 
   // ─── Fetch Emails ──────────────────────────────
   const fetchEmails = useCallback(async () => {
@@ -345,8 +359,8 @@ export default function EmailPage() {
           toAddresses: composeTo.split(',').map((s) => s.trim()).filter(Boolean),
           ccAddresses: composeCC ? composeCC.split(',').map((s) => s.trim()).filter(Boolean) : [],
           folder: 'sent',
-          hasAttachments: false,
-          attachments: [],
+          hasAttachments: composeAttachments.length > 0,
+          attachments: composeAttachments.length > 0 ? composeAttachments : [],
           labels: [],
           priority: 'normal',
           ...(cid ? { companyId: cid } : {}),
@@ -354,19 +368,27 @@ export default function EmailPage() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Failed to send');
-      toast.success('Email sent');
-      setShowCompose(false);
-      setComposeTo('');
-      setComposeCC('');
-      setComposeSubject('');
-      setComposeBody('');
-      fetchEmails();
+      // Truth in delivery: the API saves the message either way, but
+      // `sent` carries the actual SMTP result — only claim “sent” when it did.
+      if (d.sent && d.sent.success) {
+        toast.success('Email sent');
+        setShowCompose(false);
+        setComposeTo('');
+        setComposeCC('');
+        setComposeSubject('');
+        setComposeBody('');
+        setComposeAttachments([]);
+        fetchEmails();
+      } else {
+        toast.error(`Not delivered: ${d.sent?.error || 'SMTP delivery failed'} (saved to Sent folder)`);
+        fetchEmails();
+      }
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'Failed to send email');
     } finally {
       setSending(false);
     }
-  }, [composeTo, composeCC, composeSubject, composeBody, effectiveCompanyId, fetchEmails, scopeQuery, selectedTenantId]);
+  }, [composeTo, composeCC, composeSubject, composeBody, composeAttachments, effectiveCompanyId, fetchEmails, scopeQuery, selectedTenantId]);
 
   const markAsRead = useCallback(async (id: string) => {
     const email = emails.find((e) => e.id === id);
@@ -395,6 +417,223 @@ export default function EmailPage() {
       toast.error(e instanceof Error ? e.message : 'Failed to delete email');
     }
   }, [fetchEmails]);
+
+  /* ─── W4: Reply / Forward / Archive / Mark-unread / Bulk actions ─── */
+
+  const quoteOriginal = (email: Email, heading: string): string => {
+    const header = `${heading}\nFrom: ${email.from.name} <${email.from.email}>\nSubject: ${email.subject}\n\n`;
+    const quoted = (email.body || '').split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
+    return `\n\n${header}${quoted}`;
+  };
+
+  const handleReply = (email: Email) => {
+    setComposeTo(email.from.email);
+    setComposeCC('');
+    setComposeSubject(/^re:/i.test(email.subject) ? email.subject : `Re: ${email.subject}`);
+    setComposeBody(quoteOriginal(email, '---------- Original message ----------'));
+    setComposeAttachments([]);
+    setShowCompose(true);
+  };
+
+  const handleForward = (email: Email) => {
+    setComposeTo('');
+    setComposeCC('');
+    setComposeSubject(/^fwd:/i.test(email.subject) ? email.subject : `Fwd: ${email.subject}`);
+    setComposeBody(quoteOriginal(email, '---------- Forwarded message ----------'));
+    setComposeAttachments([]);
+    setShowCompose(true);
+  };
+
+  const handleArchive = useCallback(async (id: string) => {
+    try {
+      const r = await fetch('/api/email', {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ id, folder: 'archive' }),
+      });
+      if (!r.ok) { const d = await r.json(); throw new Error(d.error || 'Failed'); }
+      toast.success('Moved to archive');
+      setSelectedEmailId(null);
+      fetchEmails();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to archive email');
+    }
+  }, [fetchEmails]);
+
+  const handleMarkUnread = useCallback(async (id: string) => {
+    try {
+      const r = await fetch('/api/email', {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ id, isRead: false }),
+      });
+      if (!r.ok) { const d = await r.json(); throw new Error(d.error || 'Failed'); }
+      toast.success('Marked as unread');
+      setShowMoreMenu(false);
+      setSelectedEmailId(null);
+      fetchEmails();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to mark as unread');
+    }
+  }, [fetchEmails]);
+
+  const handleBulkFolderChange = useCallback(async (ids: Set<string>, folder: 'archive' | 'trash') => {
+    if (ids.size === 0) return;
+    const results = await Promise.allSettled(Array.from(ids).map(async (id) => {
+      const r = folder === 'trash'
+        ? await fetch(`/api/email?id=${id}`, { method: 'DELETE', headers: getAuthHeaders() })
+        : await fetch('/api/email', {
+            method: 'PATCH',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ id, folder }),
+          });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || 'Failed');
+      }
+    }));
+    const failed = results.filter((res) => res.status === 'rejected').length;
+    const ok = results.length - failed;
+    if (failed === 0) toast.success(`${ok} email${ok !== 1 ? 's' : ''} moved to ${folder}`);
+    else if (ok === 0) toast.error(`Failed to move emails to ${folder}`);
+    else toast.error(`${ok} moved to ${folder}, ${failed} failed`);
+    if (ok > 0) {
+      setSelectedEmails(new Set());
+      setSelectedEmailId(null);
+      fetchEmails();
+    }
+  }, [fetchEmails]);
+
+  const handleAttachmentOpen = (att: EmailAttachment) => {
+    if (att.url) {
+      window.open(att.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    toast('Attachment content not stored by the original sender');
+  };
+
+  /* ─── W4: Quick reply — real send through the same /api/email POST ─── */
+  const handleQuickReply = useCallback(async () => {
+    if (!selectedEmail) return;
+    const text = quickReply.trim();
+    if (!text) {
+      toast.error('Write a reply first');
+      return;
+    }
+    setQuickSending(true);
+    try {
+      const cid = effectiveCompanyId();
+      const r = await fetch('/api/email', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          subject: /^re:/i.test(selectedEmail.subject) ? selectedEmail.subject : `Re: ${selectedEmail.subject}`,
+          body: text,
+          toAddresses: [selectedEmail.from.email],
+          ccAddresses: [],
+          folder: 'sent',
+          hasAttachments: false,
+          attachments: [],
+          labels: [],
+          priority: 'normal',
+          repliedToId: selectedEmail.id,
+          ...(cid ? { companyId: cid } : {}),
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Failed to send');
+      if (d.sent && d.sent.success) {
+        toast.success('Reply sent');
+        setQuickReply('');
+        fetchEmails();
+      } else {
+        toast.error(`Not delivered: ${d.sent?.error || 'SMTP delivery failed'} (saved to Sent folder)`);
+      }
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to send reply');
+    } finally {
+      setQuickSending(false);
+    }
+  }, [selectedEmail, quickReply, effectiveCompanyId, fetchEmails]);
+
+  /* ─── W4: Real draft persistence — POST folder:'drafts' (no SMTP) ─── */
+  const saveDraft = useCallback(async (opts: { to: string; cc: string; subject: string; body: string; repliedToId?: string }) => {
+    if (!opts.to.trim() || !opts.subject.trim() || !opts.body.trim()) {
+      toast.error('Recipient, subject, and body are required to save a draft');
+      return false;
+    }
+    setSavingDraft(true);
+    try {
+      const cid = effectiveCompanyId();
+      const r = await fetch('/api/email', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          subject: opts.subject,
+          body: opts.body,
+          toAddresses: opts.to.split(',').map((s) => s.trim()).filter(Boolean),
+          ccAddresses: opts.cc ? opts.cc.split(',').map((s) => s.trim()).filter(Boolean) : [],
+          folder: 'drafts',
+          hasAttachments: false,
+          attachments: [],
+          labels: [],
+          priority: 'normal',
+          ...(opts.repliedToId ? { repliedToId: opts.repliedToId } : {}),
+          ...(cid ? { companyId: cid } : {}),
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Failed to save draft');
+      toast.success('Draft saved');
+      return true;
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to save draft');
+      return false;
+    } finally {
+      setSavingDraft(false);
+    }
+  }, [effectiveCompanyId]);
+
+  const handleSaveComposeDraft = async () => {
+    const saved = await saveDraft({ to: composeTo, cc: composeCC, subject: composeSubject, body: composeBody });
+    if (saved) {
+      setShowCompose(false);
+      setComposeTo('');
+      setComposeCC('');
+      setComposeSubject('');
+      setComposeBody('');
+      setComposeAttachments([]);
+      fetchEmails();
+    }
+  };
+
+  const handleSaveQuickDraft = async () => {
+    if (!selectedEmail) return;
+    const saved = await saveDraft({
+      to: selectedEmail.from.email,
+      cc: '',
+      subject: /^re:/i.test(selectedEmail.subject) ? selectedEmail.subject : `Re: ${selectedEmail.subject}`,
+      body: quickReply.trim(),
+      repliedToId: selectedEmail.id,
+    });
+    if (saved) {
+      setQuickReply('');
+      fetchEmails();
+    }
+  };
+
+  /* ─── W4: Compose attachments — real file picker, metadata persisted ─── */
+  const handleComposeFilesPicked = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).slice(0, 5);
+    setComposeAttachments((prev) => [...prev, ...files.map((f) => ({
+      name: f.name,
+      size: f.size,
+      type: f.name.split('.').pop() || 'file',
+    }))].slice(0, 5));
+    toast(`${files.length} attachment${files.length !== 1 ? 's' : ''} added (metadata only — file content is not uploaded)`);
+    if (composeFileRef.current) composeFileRef.current.value = '';
+  };
 
   return (
     <div className="h-[calc(100vh-120px)] flex flex-col">
@@ -592,10 +831,20 @@ export default function EmailPage() {
                   <span className="text-xs text-thb-text-muted font-medium">
                     {selectedEmails.size} selected
                   </span>
-                  <button className="p-1.5 rounded hover:bg-slate-100 text-thb-text-muted hover:text-thb-text-primary transition-colors">
+                  <button
+                    onClick={() => handleBulkFolderChange(selectedEmails, 'archive')}
+                    className="p-1.5 rounded hover:bg-slate-100 text-thb-text-muted hover:text-thb-text-primary transition-colors"
+                    title="Archive selected emails"
+                    aria-label="Archive selected emails"
+                  >
                     <FiArchive className="w-3.5 h-3.5" />
                   </button>
-                  <button className="p-1.5 rounded hover:bg-slate-100 text-thb-text-muted hover:text-red-500 transition-colors">
+                  <button
+                    onClick={() => handleBulkFolderChange(selectedEmails, 'trash')}
+                    className="p-1.5 rounded hover:bg-slate-100 text-thb-text-muted hover:text-red-500 transition-colors"
+                    title="Move selected emails to trash"
+                    aria-label="Move selected emails to trash"
+                  >
                     <FiTrash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -797,15 +1046,28 @@ export default function EmailPage() {
 
               {/* Actions */}
               <div className="flex items-center gap-2 mt-3">
-                <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-slate-50 hover:bg-slate-100 border border-thb-border transition-colors">
+                <button
+                  onClick={() => handleReply(selectedEmail)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-slate-50 hover:bg-slate-100 border border-thb-border transition-colors"
+                  title="Reply to this email"
+                >
                   <FiCornerUpLeft className="w-3.5 h-3.5" />
                   Reply
                 </button>
-                <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-slate-50 hover:bg-slate-100 border border-thb-border transition-colors">
+                <button
+                  onClick={() => handleForward(selectedEmail)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-slate-50 hover:bg-slate-100 border border-thb-border transition-colors"
+                  title="Forward this email"
+                >
                   <FiCornerUpRight className="w-3.5 h-3.5" />
                   Forward
                 </button>
-                <button className="p-1.5 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors">
+                <button
+                  onClick={() => handleArchive(selectedEmail.id)}
+                  className="p-1.5 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors"
+                  title="Move to archive"
+                  aria-label="Move to archive"
+                >
                   <FiArchive className="w-4 h-4" />
                 </button>
                 <button
@@ -829,9 +1091,38 @@ export default function EmailPage() {
                   />
                 </button>
                 <div className="flex-1" />
-                <button className="p-1.5 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors">
-                  <FiMoreVertical className="w-4 h-4" />
-                </button>
+                <div className="relative">
+                  <button
+                    onClick={() => setShowMoreMenu((v) => !v)}
+                    className="p-1.5 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors"
+                    title="More actions"
+                    aria-haspopup="menu"
+                    aria-expanded={showMoreMenu}
+                  >
+                    <FiMoreVertical className="w-4 h-4" />
+                  </button>
+                  {showMoreMenu && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
+                      <div className="absolute right-0 top-full mt-1 w-44 bg-white border border-thb-border rounded-xl shadow-lg z-30 py-1" role="menu">
+                        <button
+                          type="button"
+                          className="w-full flex items-center gap-2 px-4 py-2 text-sm text-left text-thb-text-primary hover:bg-slate-50 transition-colors"
+                          onClick={() => { setShowMoreMenu(false); window.print(); }}
+                        >
+                          <FiFileText className="w-3.5 h-3.5" /> Print
+                        </button>
+                        <button
+                          type="button"
+                          className="w-full flex items-center gap-2 px-4 py-2 text-sm text-left text-thb-text-primary hover:bg-slate-50 transition-colors"
+                          onClick={() => handleMarkUnread(selectedEmail.id)}
+                        >
+                          <FiMail className="w-3.5 h-3.5" /> Mark as unread
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -873,6 +1164,7 @@ export default function EmailPage() {
                     {selectedEmail.attachments.map((att, i) => (
                       <div
                         key={i}
+                        onClick={() => handleAttachmentOpen(att)}
                         className="flex items-center gap-3 px-3 py-2.5 rounded-lg border border-thb-border bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer group"
                       >
                         {getFileIcon(att.type)}
@@ -882,7 +1174,12 @@ export default function EmailPage() {
                           </p>
                           <p className="text-[11px] text-thb-text-muted">{att.size}</p>
                         </div>
-                        <button className="p-1.5 rounded-lg text-thb-text-muted hover:bg-white hover:text-green-500 transition-colors">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleAttachmentOpen(att); }}
+                          className="p-1.5 rounded-lg text-thb-text-muted hover:bg-white hover:text-green-500 transition-colors"
+                          title="Download attachment"
+                          aria-label={`Download ${att.name}`}
+                        >
                           <FiChevronDown className="w-4 h-4" />
                         </button>
                       </div>
@@ -900,19 +1197,28 @@ export default function EmailPage() {
                 </div>
                 <div className="flex-1">
                   <textarea
+                    value={quickReply}
+                    onChange={(e) => setQuickReply(e.target.value)}
                     placeholder="Write a quick reply..."
                     className="w-full px-3 py-2 text-sm rounded-lg border border-thb-border bg-white text-thb-text-primary placeholder:text-thb-text-muted focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 resize-none transition-all"
                     rows={2}
+                    aria-label="Quick reply"
                   />
                   <div className="flex items-center gap-2 mt-2">
                     <button
-                      className="px-3 py-1.5 rounded-lg text-xs font-medium text-white shadow-sm hover:shadow-md transition-all"
+                      onClick={handleQuickReply}
+                      disabled={quickSending || savingDraft}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium text-white shadow-sm hover:shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                       style={{ background: 'linear-gradient(135deg, #3B82F6, #8B5CF6)' }}
                     >
-                      Send Reply
+                      {quickSending ? 'Sending…' : 'Send Reply'}
                     </button>
-                    <button className="px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-white border border-thb-border hover:bg-slate-50 transition-colors">
-                      Save Draft
+                    <button
+                      onClick={handleSaveQuickDraft}
+                      disabled={quickSending || savingDraft}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium text-thb-text-secondary bg-white border border-thb-border hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {savingDraft ? 'Saving…' : 'Save Draft'}
                     </button>
                   </div>
                 </div>
@@ -1014,18 +1320,26 @@ export default function EmailPage() {
             {/* Footer Actions */}
             <div className="flex items-center justify-between px-4 py-3 border-t border-thb-border bg-slate-50/50 rounded-b-xl">
               <div className="flex items-center gap-2">
-                <button className="p-2 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors">
+                <input ref={composeFileRef} type="file" multiple className="hidden" onChange={(e) => handleComposeFilesPicked(e.target.files)} />
+                <button
+                  onClick={() => composeFileRef.current?.click()}
+                  className="p-2 rounded-lg text-thb-text-muted hover:bg-slate-100 hover:text-thb-text-primary transition-colors"
+                  title="Attach files (stored as metadata only)"
+                  aria-label="Attach files (metadata only)"
+                >
                   <FiPaperclip className="w-4 h-4" />
                 </button>
+                {composeAttachments.length > 0 && (
+                  <span className="text-xs text-thb-text-muted">{composeAttachments.length} attached (metadata only)</span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => {
-                    setShowCompose(false);
-                  }}
-                  className="px-4 py-2 rounded-lg text-sm font-medium text-thb-text-secondary bg-white border border-thb-border hover:bg-slate-50 transition-colors"
+                  onClick={handleSaveComposeDraft}
+                  disabled={savingDraft}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-thb-text-secondary bg-white border border-thb-border hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Save Draft
+                  {savingDraft ? 'Saving…' : 'Save Draft'}
                 </button>
                 <button
                   onClick={handleSend}

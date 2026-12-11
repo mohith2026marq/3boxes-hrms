@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// POST /api/ai-interview/mcq — Generate MCQ questions
+// POST /api/ai-interview/mcq — Generate MCQ questions (HR only)
 export async function POST(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   try {
     const body = await req.json();
     const { jobTitle, difficulty = 'medium', category } = body;

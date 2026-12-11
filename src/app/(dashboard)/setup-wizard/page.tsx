@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { saveModuleSettings } from '@/lib/module-settings';
 import {
   FiHome,
   FiBriefcase,
@@ -291,8 +292,8 @@ export default function SetupWizardPage() {
   const [direction, setDirection] = useState<'forward' | 'backward'>('forward');
 
   const isAdmin = ['super_admin', 'tenant_admin', 'ceo', 'admin'].includes(user?.role || '');
-  const tenantName = tenant?.name || 'Your Company';
-  const tenantId = tenant?.id || user?.tenantId || '';
+  const tenantName = user?.tenant?.name || 'Your Company';
+  const tenantId = user?.tenant?.id || user?.tenantId || '';
 
   // Load state from localStorage via lazy initializer
   const [wizard, setWizard] = useState<WizardState>(() => {
@@ -546,28 +547,50 @@ export default function SetupWizardPage() {
     }
   };
 
-  const saveAttendanceAndPayroll = () => {
-    // Save to localStorage (same pattern as Settings page)
-    const settingsKey = '3boxes_hrms_settings';
+  const saveAttendanceAndPayroll = async () => {
+    setSaving(true);
     try {
-      const existing = localStorage.getItem(settingsKey);
-      const settings = existing ? JSON.parse(existing) : {};
+      // Persist for real under the 'setup_wizard' category (keys prefixed
+      // attendance_/payroll_) — one upsert per key.
+      await saveModuleSettings('setup_wizard', {
+        attendance_workHoursPerDay: wizard.attendanceRules.workHoursPerDay,
+        attendance_lateThreshold: wizard.attendanceRules.lateThresholdMinutes,
+        attendance_earlyDepartureThreshold: wizard.attendanceRules.earlyDepartureThresholdMinutes,
+        attendance_halfDayThreshold: wizard.attendanceRules.halfDayThresholdHours,
+        attendance_weekendDays: wizard.attendanceRules.weekendDays.join(','),
+        attendance_overtimeStartAfter: wizard.attendanceRules.overtimeStartsAfterHours,
 
-      settings.attendance_workHoursPerDay = wizard.attendanceRules.workHoursPerDay;
-      settings.attendance_lateThreshold = wizard.attendanceRules.lateThresholdMinutes;
-      settings.attendance_earlyDepartureThreshold = wizard.attendanceRules.earlyDepartureThresholdMinutes;
-      settings.attendance_halfDayThreshold = wizard.attendanceRules.halfDayThresholdHours;
-      settings.attendance_weekendDays = wizard.attendanceRules.weekendDays.join(',');
-      settings.attendance_overtimeStartAfter = wizard.attendanceRules.overtimeStartsAfterHours;
+        payroll_frequency: wizard.payrollSettings.payFrequency,
+        payroll_defaultPayDay: wizard.payrollSettings.defaultPayDay,
+        payroll_taxRegime: wizard.payrollSettings.taxRegime,
+        payroll_overtimeRate: wizard.payrollSettings.overtimeRate,
+        payroll_prorationMethod: wizard.payrollSettings.prorationMethod,
+      });
 
-      settings.payroll_frequency = wizard.payrollSettings.payFrequency;
-      settings.payroll_defaultPayDay = wizard.payrollSettings.defaultPayDay;
-      settings.payroll_taxRegime = wizard.payrollSettings.taxRegime;
-      settings.payroll_overtimeRate = wizard.payrollSettings.overtimeRate;
-      settings.payroll_prorationMethod = wizard.payrollSettings.prorationMethod;
+      // Best-effort local mirror (same pattern as Settings page)
+      const settingsKey = '3boxes_hrms_settings';
+      try {
+        const existing = localStorage.getItem(settingsKey);
+        const settings = existing ? JSON.parse(existing) : {};
 
-      localStorage.setItem(settingsKey, JSON.stringify(settings));
-    } catch { /* ignore */ }
+        settings.attendance_workHoursPerDay = wizard.attendanceRules.workHoursPerDay;
+        settings.attendance_lateThreshold = wizard.attendanceRules.lateThresholdMinutes;
+        settings.attendance_earlyDepartureThreshold = wizard.attendanceRules.earlyDepartureThresholdMinutes;
+        settings.attendance_halfDayThreshold = wizard.attendanceRules.halfDayThresholdHours;
+        settings.attendance_weekendDays = wizard.attendanceRules.weekendDays.join(',');
+        settings.attendance_overtimeStartAfter = wizard.attendanceRules.overtimeStartsAfterHours;
+
+        settings.payroll_frequency = wizard.payrollSettings.payFrequency;
+        settings.payroll_defaultPayDay = wizard.payrollSettings.defaultPayDay;
+        settings.payroll_taxRegime = wizard.payrollSettings.taxRegime;
+        settings.payroll_overtimeRate = wizard.payrollSettings.overtimeRate;
+        settings.payroll_prorationMethod = wizard.payrollSettings.prorationMethod;
+
+        localStorage.setItem(settingsKey, JSON.stringify(settings));
+      } catch { /* ignore */ }
+    } finally {
+      setSaving(false);
+    }
   };
 
   const sendInvitations = async () => {
@@ -626,8 +649,26 @@ export default function SetupWizardPage() {
       case 3: await saveOrganizationStructure(); break;
       case 4: goNext(); break;
       case 5: await saveLeaveTypes(); break;
-      case 6: saveAttendanceAndPayroll(); toast.success('Attendance rules saved'); goNext(); break;
-      case 7: saveAttendanceAndPayroll(); toast.success('Payroll settings saved'); goNext(); break;
+      case 6: {
+        try {
+          await saveAttendanceAndPayroll();
+          toast.success('Attendance rules saved');
+          goNext();
+        } catch (err: unknown) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save attendance rules');
+        }
+        break;
+      }
+      case 7: {
+        try {
+          await saveAttendanceAndPayroll();
+          toast.success('Payroll settings saved');
+          goNext();
+        } catch (err: unknown) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save payroll settings');
+        }
+        break;
+      }
       case 8: await completeSetup(); break;
     }
   };

@@ -9,9 +9,12 @@
  * Performance) can be rendered inside each module's own settings page without
  * duplication. The /settings page no longer hosts these tabs.
  *
- * Settings are stored in localStorage under the key `3boxes_hrms_settings`
- * (same key the legacy /settings page used — so existing saved values are
- * preserved when an admin visits the new module settings pages).
+ * Settings persist for real via /api/governance-settings (PUT per key) under
+ * the category passed via the required `category` prop (e.g. 'payroll',
+ * 'performance', 'recruitment'). On mount the panel loads current values
+ * from the API; if that load fails it toasts the real error and falls back
+ * to the localStorage cache `3boxes_hrms_settings` (same key the legacy
+ * /settings page used) so the page still renders.
  */
 import React, { useEffect, useState } from 'react';
 import {
@@ -20,6 +23,7 @@ import {
   FiEdit2, FiX, FiSave, FiInfo,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 /* ──────────────────────────────────────────────
    Types
@@ -66,6 +70,29 @@ function saveSettings(settings: Record<string, string | number | boolean>) {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch { /* ignore */ }
+}
+
+/* ──────────────────────────────────────────────
+   API value coercion
+   ────────────────────────────────────────────── */
+
+function findField(sections: SettingSection[], key: string): SettingField | undefined {
+  for (const section of sections) {
+    const field = section.fields.find((f) => f.key === key);
+    if (field) return field;
+  }
+  return undefined;
+}
+
+/** Coerce a stored string value (from the settings API) back to its native type. */
+function coerceStoredValue(field: SettingField | undefined, raw: string): string | number | boolean {
+  if (!field) return raw;
+  if (field.type === 'toggle') return raw === 'true' || raw === '1';
+  if (field.type === 'number') {
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : raw;
+  }
+  return raw;
 }
 
 /* ──────────────────────────────────────────────
@@ -522,15 +549,37 @@ function SettingsSectionCard({
 /* ──────────────────────────────────────────────
    Main Panel Component
    ────────────────────────────────────────────── */
-export default function ModuleSettingsPanel({ sections }: { sections: SettingSection[] }) {
+export default function ModuleSettingsPanel({ sections, category }: { sections: SettingSection[]; category: string }) {
   const [settings, setSettings] = useState<Record<string, string | number | boolean>>({});
   const [saving, setSaving] = useState(false);
   const [editingSection, setEditingSection] = useState<string | null>(null);
   const [editDrafts, setEditDrafts] = useState<Record<string, Record<string, string | number | boolean>>>({});
 
   useEffect(() => {
+    // Render from the local cache immediately (legacy behaviour), then load
+    // the persisted values from the API and merge them over the cache.
     setSettings(loadSettings());
-  }, []);
+    let cancelled = false;
+    (async () => {
+      try {
+        const apiValues = await loadModuleSettings(category);
+        if (cancelled) return;
+        setSettings((prev) => {
+          const merged: Record<string, string | number | boolean> = { ...prev };
+          for (const [key, raw] of Object.entries(apiValues)) {
+            merged[key] = coerceStoredValue(findField(sections, key), raw);
+          }
+          return merged;
+        });
+      } catch (err) {
+        // API failed — surface the real error and keep the local values so
+        // the page still renders.
+        if (cancelled) return;
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [category, sections]);
 
   const getSetting = (key: string): string | number | boolean => {
     // Find the field's default value
@@ -571,14 +620,19 @@ export default function ModuleSettingsPanel({ sections }: { sections: SettingSec
     setSaving(true);
     try {
       const draft = editDrafts[sectionTitle] || {};
+      // Persist for real — one upsert per key under the module's category.
+      // Any failure throws with the key + server message, and we keep the
+      // edit state so the user can retry.
+      await saveModuleSettings(category, draft);
       const newSettings = { ...settings, ...draft };
+      // Best-effort local mirror (fallback cache for future loads).
       saveSettings(newSettings);
       setSettings(newSettings);
       setEditingSection(null);
       setEditDrafts({});
       toast.success('Settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function OnboardingSettingsPage() {
   const { user } = useAuthStore();
@@ -31,13 +32,39 @@ export default function OnboardingSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'onboarding') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('onboarding')
+      .then((values) => {
+        if (cancelled) return;
+        if ('autoAssignBuddy' in values) setAutoAssignBuddy(values.autoAssignBuddy === 'true');
+        if ('itProvisioning' in values) setItProvisioning(values.itProvisioning === 'true');
+        if ('welcomeEmail' in values) setWelcomeEmail(values.welcomeEmail === 'true');
+        if ('defaultDeadline' in values && values.defaultDeadline !== '') setDefaultDeadline(values.defaultDeadline);
+        if ('escalationOnDelay' in values) setEscalationOnDelay(values.escalationOnDelay === 'true');
+        if ('documentCollectionReminder' in values) setDocumentCollectionReminder(values.documentCollectionReminder === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('onboarding', {
+        autoAssignBuddy,
+        itProvisioning,
+        welcomeEmail,
+        defaultDeadline,
+        escalationOnDelay,
+        documentCollectionReminder,
+      });
       toast.success('Onboarding settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

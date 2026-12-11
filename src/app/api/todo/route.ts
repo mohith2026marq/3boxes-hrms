@@ -110,14 +110,22 @@ export async function PATCH(request: NextRequest) {
     const { id, ...updates } = body;
     if (!id) return NextResponse.json({ error: 'Task id is required' }, { status: 400 });
 
-    if (updates.dueDate) updates.dueDate = new Date(updates.dueDate);
-    if (updates.status === 'Completed') updates.completedAt = new Date();
-    if (updates.subtasks) updates.subtasks = JSON.stringify(updates.subtasks);
-    if (updates.tags) updates.tags = JSON.stringify(updates.tags);
+    // Field whitelist — creator/audit fields are server-owned.
+    const data: Record<string, unknown> = {};
+    if (typeof updates.title === 'string') data.title = updates.title;
+    if (typeof updates.description === 'string') data.description = updates.description;
+    if (typeof updates.priority === 'string' && ['High', 'Medium', 'Low'].includes(updates.priority)) data.priority = updates.priority;
+    if (typeof updates.status === 'string' && ['Pending', 'In Progress', 'Completed', 'Overdue'].includes(updates.status)) data.status = updates.status;
+    if (typeof updates.category === 'string') data.category = updates.category;
+    if (typeof updates.assignedToId === 'string') data.assignedToId = updates.assignedToId;
+    if (updates.dueDate) data.dueDate = new Date(updates.dueDate);
+    if (updates.status === 'Completed') data.completedAt = new Date();
+    if (updates.subtasks) data.subtasks = JSON.stringify(updates.subtasks);
+    if (updates.tags) data.tags = JSON.stringify(updates.tags);
 
     const task = await db.todoTask.update({
       where: { id },
-      data: updates,
+      data,
       include: {
         assignee: { select: { id: true, firstName: true, lastName: true, avatar: true } },
       },

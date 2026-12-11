@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
 interface ChatMessage {
   role: 'system' | 'ai' | 'candidate';
@@ -7,6 +8,9 @@ interface ChatMessage {
 }
 
 // POST /api/ai-interview/chat — AI-powered interview chat
+//   • HR user (JWT): full access (dashboard AI chat + transcript persistence).
+//   • Candidate: unauthenticated but must present a valid, non-expired
+//     invitationToken from their /interview/<token> link.
 export async function POST(req: NextRequest) {
   const db = await getDb(req);
   try {
@@ -17,10 +21,29 @@ export async function POST(req: NextRequest) {
       interviewType,
       jobTitle,
       history = [],
+      invitationToken,
     } = body;
 
     if (!message) {
       return NextResponse.json({ error: 'Message is required' }, { status: 400 });
+    }
+
+    const denied = await requireHrUser(req);
+    if (denied) {
+      // Not an HR user — the only other allowed caller is a candidate with a
+      // valid invitation token, and candidates never pass interviewId (which
+      // would write into another model's records).
+      if (interviewId) return denied;
+      if (!invitationToken) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+      const invitation = await db.interviewInvitation.findUnique({
+        where: { invitationToken: String(invitationToken) },
+        select: { id: true, status: true, expiresAt: true },
+      });
+      if (!invitation
+        || ['completed', 'expired', 'bounced'].includes(invitation.status)
+        || (invitation.expiresAt && new Date(invitation.expiresAt) < new Date())) {
+        return NextResponse.json({ error: 'Invalid or expired invitation' }, { status: 401 });
+      }
     }
 
     // Build conversation context for AI

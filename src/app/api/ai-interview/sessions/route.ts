@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// GET /api/ai-interview/sessions — List sessions with filters
+// GET /api/ai-interview/sessions — List sessions with filters (HR only)
 export async function GET(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { searchParams } = new URL(req.url);
@@ -37,6 +40,12 @@ export async function GET(req: NextRequest) {
 }
 
 // POST /api/ai-interview/sessions — Create session
+// Two paths:
+//   • candidate: body.invitationToken from the /interview/<token> link — all
+//     identity fields are derived from the stored invitation (client-supplied
+//     names/emails are ignored), so a candidate can only create a session for
+//     their own invitation.
+//   • HR user (JWT): manual session creation with explicit candidate fields.
 export async function POST(req: NextRequest) {
   const db = await getDb(req);
   try {
@@ -45,7 +54,57 @@ export async function POST(req: NextRequest) {
       setId, candidateName, candidateEmail, candidatePhone,
       resumeUrl, resumeParsed, language = 'en',
       invitationId,
+      invitationToken,
     } = body;
+
+    /* Candidate path — validated by the invitation token */
+    if (invitationToken) {
+      const invitation = await db.interviewInvitation.findUnique({
+        where: { invitationToken: String(invitationToken) },
+      });
+      if (!invitation) {
+        return NextResponse.json({ error: 'Invitation not found' }, { status: 404 });
+      }
+      if (['completed', 'expired', 'bounced'].includes(invitation.status)) {
+        return NextResponse.json({ error: `This invitation is ${invitation.status}` }, { status: 410 });
+      }
+      if (invitation.expiresAt && new Date(invitation.expiresAt) < new Date()) {
+        return NextResponse.json({ error: 'This invitation has expired' }, { status: 410 });
+      }
+
+      const invSet = await db.interviewSet.findUnique({ where: { id: invitation.setId } });
+      if (!invSet) {
+        return NextResponse.json({ error: 'Interview set not found' }, { status: 404 });
+      }
+      if (invSet.status === 'archived') {
+        return NextResponse.json({ error: 'Cannot create session for archived set' }, { status: 400 });
+      }
+
+      const session = await db.interviewSession.create({
+        data: {
+          setId: invitation.setId,
+          candidateName: invitation.candidateName,
+          candidateEmail: invitation.candidateEmail,
+          language: 'en',
+          status: invSet.enablePreScreening ? 'pre_screen' : 'in_progress',
+          startedAt: new Date(),
+        } as Parameters<typeof db.interviewSession.create>[0]['data'],
+        include: {
+          set: { select: { id: true, title: true, roleTitle: true, interviewMode: true, questions: { orderBy: { order: 'asc' } } } },
+        },
+      });
+
+      await db.interviewInvitation.update({
+        where: { id: invitation.id },
+        data: { status: 'started', openedAt: invitation.openedAt || new Date() },
+      });
+
+      return NextResponse.json({ data: session }, { status: 201 });
+    }
+
+    /* HR path — JWT required */
+    const denied = await requireHrUser(req);
+    if (denied) return denied;
 
     if (!setId || !candidateName || !candidateEmail) {
       return NextResponse.json({ error: 'setId, candidateName, and candidateEmail are required' }, { status: 400 });

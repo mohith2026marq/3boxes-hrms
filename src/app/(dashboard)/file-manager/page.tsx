@@ -34,12 +34,14 @@ interface FileItem {
   modifiedDate: Date;
   owner: string;
   shared: boolean;
-  sharedWith: string[];
+  shareCount: number;
   starred: boolean;
   drive: 'my' | 'project' | 'company';
   parentId: string | null;
   version: number;
   description: string;
+  watermarkEnabled: boolean;
+  versions: VersionEntry[];
 }
 
 interface VersionEntry {
@@ -83,6 +85,18 @@ interface FileNodeAPI {
   createdAt: string;
   updatedAt: string;
   _count?: { versions: number; shareLinks: number };
+  versions?: FileVersionAPI[];
+}
+
+interface FileVersionAPI {
+  id: string;
+  versionNumber: number;
+  sizeBytes: number;
+  createdAt: string;
+  changeLog?: string;
+  mimeType?: string;
+  checksum?: string;
+  uploadedBy?: { id: string; firstName: string; lastName: string; avatar?: string };
 }
 
 function mimeTypeToFileType(mimeType?: string, nodeType?: string): FileType {
@@ -123,12 +137,20 @@ function mapApiFileToFileItem(apiFile: FileNodeAPI): FileItem {
     modifiedDate: new Date(apiFile.updatedAt),
     owner: uploaderName,
     shared: (apiFile._count?.shareLinks ?? 0) > 0,
-    sharedWith: [],
+    shareCount: apiFile._count?.shareLinks ?? 0,
     starred: false,
     drive: (apiFile.driveType === 'personal' ? 'my' : apiFile.driveType === 'project' ? 'project' : 'company') as FileItem['drive'],
     parentId: apiFile.parentId ?? null,
     version: apiFile.currentVersion,
     description: apiFile.description ?? '',
+    watermarkEnabled: apiFile.watermarkEnabled ?? false,
+    versions: (apiFile.versions ?? []).map(v => ({
+      version: v.versionNumber,
+      date: formatDateShort(v.createdAt),
+      user: v.uploadedBy ? `${v.uploadedBy.firstName} ${v.uploadedBy.lastName}` : 'Unknown',
+      size: formatFileSize(v.sizeBytes),
+      change: v.changeLog || `Version ${v.versionNumber}`,
+    })),
   };
 }
 
@@ -232,6 +254,14 @@ export default function FileManagerPage() {
   const [breadcrumb, setBreadcrumb] = useState<Array<{ id: string | null; name: string }>>([
     { id: null, name: 'My Drive' },
   ]);
+  const [uploadProgress, setUploadProgress] = useState<{ name: string; pct: number } | null>(null);
+  const [shareModal, setShareModal] = useState<{ url: string } | null>(null);
+  const [storageInfo, setStorageInfo] = useState<{
+    personalBytes: number;
+    projectBytes: number;
+    companyBytes: number;
+    quotaBytes: { total: number; personal: number; project: number; company: number } | null;
+  } | null>(null);
 
   // Derived
   const selectedFile = useMemo(
@@ -242,8 +272,7 @@ export default function FileManagerPage() {
   const displayedFiles = useMemo(() => {
     let items = files;
 
-    // Filter by drive
-    if (activeQuickAccess === 'trash') return [];
+    // Filter by drive (trash items come from the ?trashed=1 listing)
     if (activeQuickAccess === 'recent') {
       items = [...items].sort((a, b) => b.modifiedDate.getTime() - a.modifiedDate.getTime()).slice(0, 15);
     } else if (activeQuickAccess === 'starred') {
@@ -278,12 +307,16 @@ export default function FileManagerPage() {
     return items;
   }, [files, activeDrive, activeQuickAccess, activeCategory, starredFiles, searchQuery, breadcrumb]);
 
-  // Storage computed from files
-  const storageUsedBytes = useMemo(() => files.reduce((sum, f) => sum + f.sizeBytes, 0), [files]);
-  const STORAGE_TOTAL = 50 * 1024 * 1024 * 1024; // 50 GB fallback
+  // Storage computed from REAL per-drive byte totals returned by the files API
+  // (falls back to the loaded listing when totals are unavailable)
+  const storageUsedBytes = useMemo(() => {
+    if (storageInfo) return storageInfo.personalBytes + storageInfo.projectBytes + storageInfo.companyBytes;
+    return files.reduce((sum, f) => sum + f.sizeBytes, 0);
+  }, [files, storageInfo]);
+  const storageQuotaTotalBytes = storageInfo?.quotaBytes?.total ?? null;
   const storageUsedMB = storageUsedBytes / (1024 * 1024);
-  const storageTotalMB = STORAGE_TOTAL / (1024 * 1024);
-  const storagePercent = storageTotalMB > 0 ? Math.round((storageUsedMB / storageTotalMB) * 100) : 0;
+  const storageTotalMB = storageQuotaTotalBytes !== null ? storageQuotaTotalBytes / (1024 * 1024) : null;
+  const storagePercent = storageTotalMB && storageTotalMB > 0 ? Math.round((storageUsedMB / storageTotalMB) * 100) : 0;
 
   // Dynamic category counts
   const categoryCounts = useMemo(() => {
@@ -292,30 +325,43 @@ export default function FileManagerPage() {
     return counts;
   }, [files]);
 
-  // Dynamic drive usage
+  // Dynamic drive usage — real per-drive totals from the API when present
   const driveUsage = useMemo(() => {
+    if (storageInfo) {
+      return { my: storageInfo.personalBytes, project: storageInfo.projectBytes, company: storageInfo.companyBytes };
+    }
     const usage: Record<string, number> = { my: 0, project: 0, company: 0 };
     for (const f of files) {
       const key = f.drive;
       usage[key] = (usage[key] || 0) + f.sizeBytes;
     }
     return usage;
-  }, [files]);
+  }, [files, storageInfo]);
 
   // ─── Fetch Files ─────────────────────────────────────────────────────────────
-  const fetchFiles = useCallback(async (driveType?: string, parentId?: string | null) => {
+  const fetchFiles = useCallback(async (driveType?: string, parentId?: string | null, trashed?: boolean) => {
     setLoading(true);
     try {
+      const isTrashed = trashed ?? (activeQuickAccess === 'trash');
       const drive = driveType || (activeDrive === 'my' ? 'personal' : activeDrive);
       const sq = scopeQuery();
       let url = `/api/collaboration/files?driveType=${drive}`;
-      if (parentId !== undefined) url += `&parentId=${parentId ?? 'null'}`;
+      if (isTrashed) url += '&trashed=1';
+      if (!isTrashed && parentId !== undefined) url += `&parentId=${parentId ?? 'null'}`;
       if (drive === 'company' && sq) url += `&${sq}`;
       const r = await fetch(url, { headers: getAuthHeaders() });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Failed to fetch files');
       const mapped = (d.files || []).map(mapApiFileToFileItem);
       setFiles(mapped);
+      if (d.storage) {
+        setStorageInfo({
+          personalBytes: d.storage.personalBytes ?? 0,
+          projectBytes: d.storage.projectBytes ?? 0,
+          companyBytes: d.storage.companyBytes ?? 0,
+          quotaBytes: d.storage.quotaBytes ?? null,
+        });
+      }
     } catch (err: unknown) {
       console.error('fetchFiles error:', err);
       toast.error('Failed to load files');
@@ -323,7 +369,7 @@ export default function FileManagerPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeDrive, effectiveCompanyId, scopeQuery, selectedTenantId]);
+  }, [activeDrive, activeQuickAccess, effectiveCompanyId, scopeQuery, selectedTenantId]);
 
   useEffect(() => {
     fetchFiles();
@@ -354,7 +400,7 @@ export default function FileManagerPage() {
     const driveLabel = DRIVES.find(d => d.key === drive)?.label ?? drive;
     setBreadcrumb([{ id: null, name: driveLabel }]);
     setSelectedFileId(null);
-    fetchFiles(drive === 'my' ? 'personal' : drive);
+    fetchFiles(drive === 'my' ? 'personal' : drive, undefined, false);
   };
 
   const handleQuickAccessClick = (key: string) => {
@@ -401,7 +447,7 @@ export default function FileManagerPage() {
         const d = await r.json();
         throw new Error(d.error || 'Failed to delete');
       }
-      toast.success('File deleted');
+      toast.success('Moved to trash');
       setFiles(prev => prev.filter(f => f.id !== fileId));
       if (selectedFileId === fileId) setSelectedFileId(null);
     } catch (err: unknown) {
@@ -409,16 +455,161 @@ export default function FileManagerPage() {
     }
   };
 
+  // Real FileVersion rows (carried on each FileItem via the API include)
   const getVersions = (fileId: string): VersionEntry[] => {
     const f = files.find(f => f.id === fileId);
-    if (!f) return [];
-    return [{ version: f.version, date: f.modified, user: f.owner, size: f.size, change: f.version === 1 ? 'Initial upload' : `Updated to v${f.version}` }];
+    return f?.versions ?? [];
   };
 
   const getActivities = (fileId: string): ActivityEntry[] => {
     const f = files.find(f => f.id === fileId);
     if (!f) return [];
     return [{ action: 'uploaded', user: f.owner, date: f.modified }];
+  };
+
+  // ─── Real byte upload (multipart via XHR so we get progress events) ────────
+  const uploadFileWithProgress = useCallback((file: File): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      const driveType = activeDrive === 'my' ? 'personal' : activeDrive;
+      const cid = effectiveCompanyId();
+      const currentFolderId = breadcrumb[breadcrumb.length - 1]?.id ?? null;
+      const form = new FormData();
+      form.append('file', file);
+      form.append('driveType', driveType);
+      if (currentFolderId) form.append('parentId', currentFolderId);
+      if (driveType === 'company' && cid) form.append('companyId', cid);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/collaboration/files/upload');
+      const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          setUploadProgress({ name: file.name, pct: Math.round((ev.loaded / ev.total) * 100) });
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+          return;
+        }
+        let message = `Upload failed (HTTP ${xhr.status})`;
+        try {
+          const d = JSON.parse(xhr.responseText);
+          if (d && d.error) message = d.reason ? `${d.error} — ${d.reason}` : d.error;
+        } catch { /* non-JSON body */ }
+        reject(new Error(message));
+      };
+      xhr.onerror = () => reject(new Error('Network error during upload'));
+      xhr.send(form);
+    });
+  }, [activeDrive, breadcrumb, effectiveCompanyId]);
+
+  // ─── Download real bytes from /api/collaboration/files/download ─────────────
+  const handleDownloadFile = async (fileId: string, version?: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      let url = `/api/collaboration/files/download?fileId=${fileId}`;
+      if (version) url += `&version=${version}`;
+      const r = await fetch(url, { headers: getAuthHeaders() });
+      if (!r.ok) {
+        let message = 'Download failed';
+        try {
+          const d = await r.json();
+          message = d.error || message;
+        } catch { /* not JSON */ }
+        throw new Error(message);
+      }
+      const blob = await r.blob();
+      const disposition = r.headers.get('Content-Disposition') || '';
+      const nameMatch = /filename="([^"]+)"/.exec(disposition);
+      const filename = nameMatch?.[1] || 'download';
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Download failed');
+    }
+  };
+
+  // ─── Share: creates a REAL FileShareLink row ──────────────────────────────
+  const handleShareFile = async (fileId: string, watermarkEnabled: boolean, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const r = await fetch(`/api/collaboration/files/${fileId}/share`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ downloadEnabled: true, watermarkEnabled }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Failed to create share link');
+      const sharePath: string = d.shareLink?.shareUrl || '';
+      if (!sharePath) throw new Error('Failed to create share link');
+      const fullUrl = `${window.location.origin}/api/collaboration/files/share?shareUrl=${encodeURIComponent(sharePath)}`;
+      setShareModal({ url: fullUrl });
+      setFiles(prev => prev.map(f => (f.id === fileId ? { ...f, shared: true, shareCount: f.shareCount + 1 } : f)));
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create share link');
+    }
+  };
+
+  const handleCopyShareUrl = async () => {
+    if (!shareModal) return;
+    try {
+      await navigator.clipboard.writeText(shareModal.url);
+      toast.success('Share link copied');
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareModal.url;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        toast.success('Share link copied');
+      } catch {
+        toast.error('Could not copy — select the URL and copy it manually');
+      }
+    }
+  };
+
+  // ─── Trash: restore (PATCH isActive true) / delete permanently ─────────────
+  const handleRestoreFile = async (fileId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const r = await fetch('/api/collaboration/files', {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ id: fileId, isActive: true }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Failed to restore');
+      toast.success('File restored');
+      fetchFiles(undefined, undefined, true);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to restore file');
+    }
+  };
+
+  const handleDeleteForever = async (fileId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const r = await fetch(`/api/collaboration/files?id=${fileId}&permanent=1`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Failed to delete');
+      toast.success('Deleted permanently');
+      setFiles(prev => prev.filter(f => f.id !== fileId));
+      if (selectedFileId === fileId) setSelectedFileId(null);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete file');
+    }
   };
 
   // ─── Render ─────────────────────────────────────────────────────────────────
@@ -466,7 +657,11 @@ export default function FileManagerPage() {
                 const Icon = drive.icon;
                 const isActive = !activeQuickAccess && !activeCategory && activeDrive === drive.key;
                 const driveUsedGB = (driveUsage[drive.key] || 0) / (1024 * 1024 * 1024);
-                const pct = drive.total > 0 ? Math.round((driveUsedGB / drive.total) * 100) : 0;
+                const driveQuotaBytes = storageInfo?.quotaBytes
+                  ? (drive.key === 'my' ? storageInfo.quotaBytes.personal : drive.key === 'project' ? storageInfo.quotaBytes.project : storageInfo.quotaBytes.company)
+                  : null;
+                const driveTotalGB = driveQuotaBytes !== null ? driveQuotaBytes / (1024 * 1024 * 1024) : null;
+                const pct = driveTotalGB && driveTotalGB > 0 ? Math.min(100, Math.round((driveUsedGB / driveTotalGB) * 100)) : 0;
                 return (
                   <button
                     key={drive.key}
@@ -481,7 +676,9 @@ export default function FileManagerPage() {
                     <div className="flex-1 text-left min-w-0">
                       <div className="flex items-center justify-between">
                         <span className="truncate">{drive.label}</span>
-                        <span className="text-[10px] text-thb-text-muted ml-1">{driveUsedGB.toFixed(1)}/{drive.total} GB</span>
+                        <span className="text-[10px] text-thb-text-muted ml-1">
+                          {driveUsedGB.toFixed(1)}{driveTotalGB !== null ? `/${driveTotalGB.toFixed(0)} GB` : ' GB'}
+                        </span>
                       </div>
                       <div className="mt-1 h-1 rounded-full bg-slate-100 overflow-hidden">
                         <div
@@ -539,9 +736,9 @@ export default function FileManagerPage() {
             </div>
             <div className="flex justify-between text-[10px] text-thb-text-muted">
               <span>{(storageUsedMB / 1024).toFixed(1)} GB used</span>
-              <span>{(storageTotalMB / 1024).toFixed(0)} GB total</span>
+              <span>{storageTotalMB !== null ? `${(storageTotalMB / 1024).toFixed(0)} GB total` : 'No quota set'}</span>
             </div>
-            <p className="text-[10px] text-thb-text-muted mt-1">{storagePercent}% of storage used</p>
+            <p className="text-[10px] text-thb-text-muted mt-1">{storageTotalMB !== null ? `${storagePercent}% of storage used` : 'Quota not configured — usage shown is real'}</p>
           </div>
         </div>
       </aside>
@@ -577,34 +774,21 @@ export default function FileManagerPage() {
                     const target = ev.target as HTMLInputElement;
                     if (!target.files?.length) return;
                     const driveType = activeDrive === 'my' ? 'personal' : activeDrive;
-                    const cid = effectiveCompanyId();
                     const currentFolderId = breadcrumb[breadcrumb.length - 1]?.id;
+                    let uploaded = 0;
                     for (const file of Array.from(target.files)) {
                       try {
-                        const body: Record<string, unknown> = {
-                          name: file.name,
-                          driveType,
-                          nodeType: 'file',
-                          mimeType: file.type || 'application/octet-stream',
-                          sizeBytes: file.size,
-                        };
-                        if (currentFolderId) body.parentId = currentFolderId;
-                        if (driveType === 'company' && cid) body.companyId = cid;
-                        const r = await fetch('/api/collaboration/files', {
-                          method: 'POST',
-                          headers: getAuthHeaders(),
-                          body: JSON.stringify(body),
-                        });
-                        if (!r.ok) {
-                          const d = await r.json();
-                          throw new Error(d.error || 'Upload failed');
-                        }
+                        await uploadFileWithProgress(file);
+                        uploaded++;
                       } catch (err: unknown) {
-                        toast.error(`Failed to upload ${file.name}`);
+                        toast.error(`Failed to upload ${file.name}: ${err instanceof Error ? err.message : 'Upload failed'}`);
                       }
                     }
-                    toast.success('Files uploaded');
-                    fetchFiles(driveType, currentFolderId);
+                    setUploadProgress(null);
+                    if (uploaded > 0) {
+                      toast.success(`${uploaded} file${uploaded !== 1 ? 's' : ''} uploaded`);
+                      fetchFiles(driveType, currentFolderId, false);
+                    }
                   };
                   input.click();
                 }}
@@ -695,10 +879,10 @@ export default function FileManagerPage() {
                   <FiFolder className="w-8 h-8 text-thb-text-muted" />
                 </div>
                 <p className="text-sm font-medium text-thb-text-secondary">
-                  {searchQuery ? 'No files match your search' : 'This folder is empty'}
+                  {searchQuery ? 'No files match your search' : activeQuickAccess === 'trash' ? 'Trash is empty' : 'This folder is empty'}
                 </p>
                 <p className="text-xs text-thb-text-muted mt-1">
-                  {searchQuery ? 'Try a different search term' : 'Upload files or create a new folder to get started'}
+                  {searchQuery ? 'Try a different search term' : activeQuickAccess === 'trash' ? 'Deleted files and folders will appear here' : 'Upload files or create a new folder to get started'}
                 </p>
               </div>
             ) : viewMode === 'grid' ? (
@@ -748,17 +932,30 @@ export default function FileManagerPage() {
                       </div>
 
                       {/* Quick actions on hover */}
-                      {file.type !== 'folder' && (
+                      {(activeQuickAccess === 'trash' || file.type !== 'folder') && (
                         <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity bg-white shadow-lg border border-thb-border rounded-lg px-1 py-0.5">
-                          <button className="p-1 text-thb-text-muted hover:text-thb-primary rounded" title="Download">
-                            <FiDownload className="w-3 h-3" />
-                          </button>
-                          <button className="p-1 text-thb-text-muted hover:text-emerald-600 rounded" title="Share">
-                            <FiShare2 className="w-3 h-3" />
-                          </button>
-                          <button onClick={(e) => handleDeleteFile(file.id, e)} className="p-1 text-thb-text-muted hover:text-red-500 rounded" title="Delete">
-                            <FiTrash2 className="w-3 h-3" />
-                          </button>
+                          {activeQuickAccess === 'trash' ? (
+                            <>
+                              <button onClick={(e) => handleRestoreFile(file.id, e)} className="p-1 text-thb-text-muted hover:text-emerald-600 rounded" title="Restore">
+                                <FiRefreshCw className="w-3 h-3" />
+                              </button>
+                              <button onClick={(e) => handleDeleteForever(file.id, e)} className="p-1 text-thb-text-muted hover:text-red-500 rounded" title="Delete permanently">
+                                <FiTrash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button onClick={(e) => handleDownloadFile(file.id, undefined, e)} className="p-1 text-thb-text-muted hover:text-thb-primary rounded" title="Download">
+                                <FiDownload className="w-3 h-3" />
+                              </button>
+                              <button onClick={(e) => handleShareFile(file.id, file.watermarkEnabled, e)} className="p-1 text-thb-text-muted hover:text-emerald-600 rounded" title="Share">
+                                <FiShare2 className="w-3 h-3" />
+                              </button>
+                              <button onClick={(e) => handleDeleteFile(file.id, e)} className="p-1 text-thb-text-muted hover:text-red-500 rounded" title="Delete">
+                                <FiTrash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -819,7 +1016,7 @@ export default function FileManagerPage() {
                             {file.shared ? (
                               <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
                                 <FiUsers className="w-2.5 h-2.5" />
-                                {file.sharedWith.length > 1 ? `${file.sharedWith.length} groups` : file.sharedWith[0]}
+                                {file.shareCount > 1 ? `${file.shareCount} share links` : '1 share link'}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-[10px] text-thb-text-muted">
@@ -830,12 +1027,21 @@ export default function FileManagerPage() {
                           </td>
                           <td className="px-4 py-2.5">
                             <div className="flex items-center justify-end gap-0.5">
-                              {file.type !== 'folder' && (
+                              {activeQuickAccess === 'trash' ? (
                                 <>
-                                  <button className="p-1.5 text-thb-text-muted hover:text-thb-primary hover:bg-slate-100 rounded transition-colors" title="Download">
+                                  <button onClick={(e) => handleRestoreFile(file.id, e)} className="p-1.5 text-thb-text-muted hover:text-emerald-600 hover:bg-slate-100 rounded transition-colors" title="Restore">
+                                    <FiRefreshCw className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button onClick={(e) => handleDeleteForever(file.id, e)} className="p-1.5 text-thb-text-muted hover:text-red-500 hover:bg-slate-100 rounded transition-colors" title="Delete permanently">
+                                    <FiTrash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : file.type !== 'folder' && (
+                                <>
+                                  <button onClick={(e) => handleDownloadFile(file.id, undefined, e)} className="p-1.5 text-thb-text-muted hover:text-thb-primary hover:bg-slate-100 rounded transition-colors" title="Download">
                                     <FiDownload className="w-3.5 h-3.5" />
                                   </button>
-                                  <button className="p-1.5 text-thb-text-muted hover:text-emerald-600 hover:bg-slate-100 rounded transition-colors" title="Share">
+                                  <button onClick={(e) => handleShareFile(file.id, file.watermarkEnabled, e)} className="p-1.5 text-thb-text-muted hover:text-emerald-600 hover:bg-slate-100 rounded transition-colors" title="Share">
                                     <FiShare2 className="w-3.5 h-3.5" />
                                   </button>
                                   <button onClick={(e) => handleDeleteFile(file.id, e)} className="p-1.5 text-thb-text-muted hover:text-red-500 hover:bg-slate-100 rounded transition-colors" title="Delete">
@@ -884,11 +1090,11 @@ export default function FileManagerPage() {
 
                 {/* Quick Actions */}
                 <div className="flex items-center gap-2">
-                  <button className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-thb-primary text-white rounded-lg text-xs font-medium hover:bg-thb-primary-dark transition-colors">
+                  <button onClick={() => handleDownloadFile(selectedFile.id)} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-thb-primary text-white rounded-lg text-xs font-medium hover:bg-thb-primary-dark transition-colors">
                     <FiDownload className="w-3.5 h-3.5" />
                     Download
                   </button>
-                  <button className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 border border-thb-border rounded-lg text-xs font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">
+                  <button onClick={() => handleShareFile(selectedFile.id, selectedFile.watermarkEnabled)} className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 border border-thb-border rounded-lg text-xs font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">
                     <FiShare2 className="w-3.5 h-3.5" />
                     Share
                   </button>
@@ -954,7 +1160,7 @@ export default function FileManagerPage() {
                               {v.date} · {v.user} · {v.size}
                             </p>
                           </div>
-                          <button className="p-1 text-thb-text-muted hover:text-thb-primary rounded shrink-0" title="Download this version">
+                          <button onClick={() => handleDownloadFile(selectedFile.id, v.version)} className="p-1 text-thb-text-muted hover:text-thb-primary rounded shrink-0" title="Download this version">
                             <FiDownload className="w-3 h-3" />
                           </button>
                         </div>
@@ -973,17 +1179,7 @@ export default function FileManagerPage() {
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 text-xs text-thb-text-secondary">
                         <FiUsers className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>Shared with {selectedFile.sharedWith.length} group{selectedFile.sharedWith.length !== 1 ? 's' : ''}</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1 pl-5">
-                        {selectedFile.sharedWith.map(s => (
-                          <span
-                            key={s}
-                            className="inline-flex items-center text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full"
-                          >
-                            {s}
-                          </span>
-                        ))}
+                        <span>{selectedFile.shareCount} active share link{selectedFile.shareCount !== 1 ? 's' : ''}</span>
                       </div>
                     </div>
                   ) : (
@@ -1028,6 +1224,58 @@ export default function FileManagerPage() {
         </div>
       </div>
 
+      {/* ═══════ UPLOAD PROGRESS ═══════ */}
+      {uploadProgress && (
+        <div className="fixed bottom-4 right-4 z-50 thb-card p-3 w-64 shadow-lg">
+          <p className="text-xs font-medium text-thb-text-primary truncate" title={uploadProgress.name}>
+            {uploadProgress.name}
+          </p>
+          <div className="mt-2 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-thb-primary transition-all"
+              style={{ width: `${uploadProgress.pct}%` }}
+            />
+          </div>
+          <p className="text-[10px] text-thb-text-muted mt-1">Uploading… {uploadProgress.pct}%</p>
+        </div>
+      )}
+
+      {/* ═══════ SHARE LINK MODAL ═══════ */}
+      {shareModal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+          <div className="thb-card p-6 w-full max-w-md animate-fade-in">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-lg font-semibold text-thb-text-primary">Share Link Created</h3>
+              <button
+                onClick={() => setShareModal(null)}
+                className="text-thb-text-muted hover:text-thb-text-primary transition-colors"
+              >
+                <FiX className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-thb-text-secondary mb-4">
+              Anyone with this link can view the file metadata (name, size, expiry) — the file bytes themselves are never exposed through the share link.
+            </p>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={shareModal.url}
+                onFocus={(e) => e.target.select()}
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-thb-border text-xs text-thb-text-secondary bg-slate-50 focus:outline-none focus:ring-2 focus:ring-thb-primary/20"
+              />
+              <button
+                onClick={handleCopyShareUrl}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-thb-primary text-white rounded-lg text-xs font-medium hover:bg-thb-primary-dark transition-colors shrink-0"
+              >
+                <FiCopy className="w-3.5 h-3.5" />
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ═══════ NEW FOLDER MODAL ═══════ */}
       {showNewFolderModal && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
@@ -1064,7 +1312,7 @@ export default function FileManagerPage() {
                         const d = await r.json();
                         if (!r.ok) throw new Error(d.error || 'Failed');
                         toast.success(`Folder "${newFolderName.trim()}" created`);
-                        fetchFiles(driveType, currentFolderId);
+                        fetchFiles(driveType, currentFolderId, false);
                       } catch (err: unknown) {
                         toast.error('Failed to create folder');
                       }
@@ -1097,7 +1345,7 @@ export default function FileManagerPage() {
                         const d = await r.json();
                         if (!r.ok) throw new Error(d.error || 'Failed');
                         toast.success(`Folder "${newFolderName.trim()}" created`);
-                        fetchFiles(driveType, currentFolderId);
+                        fetchFiles(driveType, currentFolderId, false);
                       } catch (err: unknown) {
                         toast.error('Failed to create folder');
                       }

@@ -1,11 +1,57 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
+
+/* Access control for a single session:
+ *   • HR user (JWT) — full access (review, evaluate, correct).
+ *   • Candidate — no account; they hold the invitation token from their
+ *     /interview/<token> link. The token must resolve to an invitation for
+ *     the same candidate email + interview set as this session.
+ * Returns null when allowed, or a 401/403/404 response to return. */
+async function authorizeSessionAccess(
+  db: Awaited<ReturnType<typeof getDb>>,
+  req: NextRequest,
+  sessionId: string,
+  invitationToken: string | null,
+): Promise<NextResponse | null> {
+  const denied = await requireHrUser(req);
+  if (!denied) return null; // HR user — full access
+
+  if (invitationToken) {
+    const invitation = await db.interviewInvitation.findUnique({
+      where: { invitationToken: String(invitationToken) },
+    });
+    if (!invitation) {
+      return NextResponse.json({ error: 'Invalid invitation token' }, { status: 401 });
+    }
+    if (invitation.expiresAt && new Date(invitation.expiresAt) < new Date()) {
+      return NextResponse.json({ error: 'This invitation has expired' }, { status: 401 });
+    }
+    const session = await db.interviewSession.findUnique({
+      where: { id: sessionId },
+      select: { candidateEmail: true, setId: true },
+    });
+    if (!session) {
+      return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    }
+    if (session.candidateEmail !== invitation.candidateEmail || session.setId !== invitation.setId) {
+      return NextResponse.json({ error: 'This invitation does not grant access to the requested session' }, { status: 403 });
+    }
+    return null; // candidate owning this session
+  }
+
+  return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+}
 
 // GET /api/ai-interview/sessions/[id] — Get session with responses and evaluation
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const db = await getDb(req);
   try {
     const { id } = await params;
+    const token = new URL(req.url).searchParams.get('invitationToken');
+    const denied = await authorizeSessionAccess(db, req, id, token);
+    if (denied) return denied;
+
     const session = await db.interviewSession.findUnique({
       where: { id },
       include: {
@@ -37,6 +83,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   try {
     const { id } = await params;
     const body = await req.json();
+    const denied = await authorizeSessionAccess(db, req, id, body.invitationToken || null);
+    if (denied) return denied;
 
     const updateData: Record<string, unknown> = {};
     if (body.status !== undefined) updateData.status = body.status;
@@ -83,6 +131,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   try {
     const { id } = await params;
     const body = await req.json();
+    const denied = await authorizeSessionAccess(db, req, id, body.invitationToken || null);
+    if (denied) return denied;
 
     // Mark session as completed
     const session = await db.interviewSession.update({
@@ -177,24 +227,17 @@ Return ONLY the JSON object, no markdown.`;
         },
       });
     } catch {
-      // Fallback: Calculate scores from response data
+      // Fallback when the AI provider is unavailable: do NOT invent per-score
+      // numbers. Persist only what is actually known (response engagement
+      // stats) and flag the session for human review instead.
       const responses = session.responses.filter(r => r.responseText);
       const avgLength = responses.reduce((sum, r) => sum + (r.responseText?.length || 0), 0) / Math.max(responses.length, 1);
-      const baseScore = Math.min(90, 50 + Math.floor(avgLength / 10));
 
       await db.interviewSession.update({
         where: { id: sessionId },
         data: {
-          communicationScore: baseScore,
-          grammarScore: baseScore + Math.floor(Math.random() * 10) - 5,
-          fluencyScore: baseScore + Math.floor(Math.random() * 10) - 5,
-          comprehensionScore: baseScore + Math.floor(Math.random() * 10) - 3,
-          vocabularyScore: baseScore + Math.floor(Math.random() * 10) - 5,
-          cognitiveScore: baseScore + Math.floor(Math.random() * 15) - 5,
-          skillMatchScore: baseScore + Math.floor(Math.random() * 10) - 3,
-          overallScore: baseScore,
-          aiSummary: `Candidate completed the interview for ${session.set.roleTitle} with ${responses.length} responses. Average response length suggests ${avgLength > 200 ? 'detailed' : avgLength > 100 ? 'moderate' : 'brief'} engagement.`,
-          aiRecommendation: baseScore >= 75 ? 'hire' : baseScore >= 60 ? 'not_enough_evidence' : 'no_hire',
+          aiSummary: `AI evaluation unavailable — ${responses.length} responses recorded with an average length of ${Math.round(avgLength)} characters for the ${session.set.roleTitle} role. A recruiter should review the full transcript and score this session manually.`,
+          aiRecommendation: 'not_enough_evidence',
         },
       });
     }

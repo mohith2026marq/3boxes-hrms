@@ -108,12 +108,21 @@ export async function POST(request: Request) {
     console.log(`[RequestOtpRoute] delivery=${JSON.stringify(delivery)}`);
 
     if (!delivery.sent) {
-      // Deliverability fallback (mirrors /auth/register): when every real
-      // provider fails — template disabled by admin, Resend rejecting the
-      // sender/domain, or the SMTP relay black-holing external mail — surface
-      // the code in the UI instead of dead-ending the candidate. Real email
-      // delivery is always attempted first; this only kicks in on failure.
-      console.warn(`[RequestOtpRoute] email delivery failed — returning in-UI fallback code. error=${delivery.error || delivery.skipped || 'unknown'}`);
+      // Deliverability fallback: in non-production environments, surface the
+      // code in the UI so candidates are not dead-ended while email providers
+      // are still being configured. In production the OTP is never leaked in
+      // the API response — the candidate is told delivery failed and support
+      // can re-trigger once the provider is fixed.
+      if (process.env.NODE_ENV === 'production') {
+        console.warn(`[RequestOtpRoute] email delivery failed in production — OTP not exposed. error=${delivery.error || delivery.skipped || 'unknown'}`);
+        return NextResponse.json({
+          ok: false,
+          message: 'Email delivery is temporarily unavailable. Please retry in a few minutes or contact support.',
+          deliveryFailed: true,
+          expiresIn: 900,
+        }, { status: 502, headers: CORS });
+      }
+      console.warn(`[RequestOtpRoute] email delivery failed — returning in-UI fallback code (non-production). error=${delivery.error || delivery.skipped || 'unknown'}`);
       return NextResponse.json({
         ok: true,
         message: 'Email delivery is temporarily unavailable — use the verification code shown on screen.',

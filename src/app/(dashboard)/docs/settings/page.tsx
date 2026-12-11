@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function KnowledgeSettingsPage() {
   const { user } = useAuthStore();
@@ -29,13 +30,37 @@ export default function KnowledgeSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'docs') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('docs')
+      .then((values) => {
+        if (cancelled) return;
+        if ('versionControl' in values) setVersionControl(values.versionControl === 'true');
+        if ('autoIndex' in values) setAutoIndex(values.autoIndex === 'true');
+        if ('aiAssistedWriting' in values) setAiAssistedWriting(values.aiAssistedWriting === 'true');
+        if ('publicKnowledgeBase' in values) setPublicKnowledgeBase(values.publicKnowledgeBase === 'true');
+        if ('editPermissions' in values) setEditPermissions(values.editPermissions === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('docs', {
+        versionControl,
+        autoIndex,
+        aiAssistedWriting,
+        publicKnowledgeBase,
+        editPermissions,
+      });
       toast.success('Knowledge settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

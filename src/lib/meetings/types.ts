@@ -73,6 +73,7 @@ export interface Room {
   facilities: string[];
   image: string;
   description: string;
+  location?: string | null;
 }
 
 export interface RoomBooking {

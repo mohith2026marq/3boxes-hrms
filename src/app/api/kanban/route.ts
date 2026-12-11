@@ -141,20 +141,28 @@ export async function PATCH(request: NextRequest) {
     const { id, boardId: _boardId, ...updates } = body;
 
     if (id) {
-      // Update card
-      if (updates.dueDate) updates.dueDate = new Date(updates.dueDate);
-      if (updates.subtasks) updates.subtasks = JSON.stringify(updates.subtasks);
-      if (updates.tags) updates.tags = JSON.stringify(updates.tags);
+      // Field whitelist — board linkage and audit fields are server-owned.
+      const data: Record<string, unknown> = {};
+      if (typeof updates.title === 'string') data.title = updates.title;
+      if (typeof updates.description === 'string') data.description = updates.description;
+      if (typeof updates.column === 'string') data.column = updates.column;
+      if (typeof updates.priority === 'string' && ['High', 'Medium', 'Low'].includes(updates.priority)) data.priority = updates.priority;
+      if (typeof updates.category === 'string') data.category = updates.category;
+      if (typeof updates.assignedToId === 'string') data.assignedToId = updates.assignedToId;
+      if (updates.dueDate) data.dueDate = new Date(updates.dueDate);
+      if (updates.subtasks) data.subtasks = JSON.stringify(updates.subtasks);
+      if (updates.tags) data.tags = JSON.stringify(updates.tags);
+      if (updates.order !== undefined) data.order = Number(updates.order) || 0;
 
       // ── PROJECT DELIVERY SYNC: cards linked to a ProjectTask push column
       // moves back to the task status (two-way kanban ↔ project board link).
       let syncInfo: { syncedTaskId?: string; syncedStatus?: string } = {};
       try {
-        if (id && updates.column) {
+        if (id && data.column) {
           const existing = await db.kanbanCard.findUnique({ where: { id }, select: { projectTaskId: true } });
           if (existing?.projectTaskId) {
             const { kanbanColumnToStatus } = await import('@/lib/project-events');
-            const newStatus = kanbanColumnToStatus(String(updates.column));
+            const newStatus = kanbanColumnToStatus(String(data.column));
             if (newStatus) {
               await db.projectTask.update({
                 where: { id: existing.projectTaskId },
@@ -170,19 +178,21 @@ export async function PATCH(request: NextRequest) {
 
       const card = await db.kanbanCard.update({
         where: { id },
-        data: updates,
+        data,
         include: { assignee: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
       });
       return NextResponse.json({ card, ...syncInfo });
     }
 
-    // Update board
+    // Update board — whitelisted fields only
     const { boardId, ...boardUpdates } = body;
     if (!boardId) return NextResponse.json({ error: 'id or boardId is required' }, { status: 400 });
 
-    if (boardUpdates.columns) boardUpdates.columns = boardUpdates.columns.join(',');
+    const boardData: Record<string, unknown> = {};
+    if (typeof boardUpdates.title === 'string') boardData.title = boardUpdates.title;
+    if (Array.isArray(boardUpdates.columns)) boardData.columns = boardUpdates.columns.join(',');
 
-    const board = await db.kanbanBoard.update({ where: { id: boardId }, data: boardUpdates });
+    const board = await db.kanbanBoard.update({ where: { id: boardId }, data: boardData });
     return NextResponse.json({ board });
   } catch (error) {
     console.error('PATCH kanban error:', error);

@@ -119,7 +119,7 @@ export default function CandidateLoginPage() {
         body: JSON.stringify({ email }),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Failed');
+      if (!r.ok) throw new Error(d.error || d.message || 'Failed');
       setStep('verify');
       if (d.devOtp) setDevOtp(d.devOtp);
       toast.success('OTP sent — check your email');

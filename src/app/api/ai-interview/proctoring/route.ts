@@ -1,15 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
 // POST /api/ai-interview/proctoring — Log proctoring events
+//   • HR user (JWT): full access.
+//   • Candidate: allowed with a valid invitationToken whose set + email
+//     match the target session (tab-switch events fire mid-interview).
 export async function POST(req: NextRequest) {
   const db = await getDb(req);
   try {
     const body = await req.json();
-    const { sessionId, eventType, severity = 'low', details, screenshotUrl } = body;
+    const { sessionId, eventType, severity = 'low', details, screenshotUrl, invitationToken } = body;
 
     if (!sessionId || !eventType) {
       return NextResponse.json({ error: 'sessionId and eventType are required' }, { status: 400 });
+    }
+
+    const denied = await requireHrUser(req);
+    if (denied) {
+      if (!invitationToken) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+      const invitation = await db.interviewInvitation.findUnique({
+        where: { invitationToken: String(invitationToken) },
+      });
+      const target = await db.interviewSession.findUnique({
+        where: { id: String(sessionId) },
+        select: { candidateEmail: true, setId: true },
+      });
+      if (!invitation || !target
+        || invitation.candidateEmail !== target.candidateEmail
+        || invitation.setId !== target.setId) {
+        return NextResponse.json({ error: 'This invitation does not grant access to the requested session' }, { status: 403 });
+      }
     }
 
     const validEventTypes = ['tab_switch', 'face_not_detected', 'multiple_faces', 'audio_anomaly', 'copy_paste', 'ai_assistant_detected', 'browser_devtools'];
@@ -46,8 +67,10 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// GET /api/ai-interview/proctoring — Get logs for a session
+// GET /api/ai-interview/proctoring — Get logs for a session (HR only)
 export async function GET(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { searchParams } = new URL(req.url);

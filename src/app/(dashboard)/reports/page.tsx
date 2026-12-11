@@ -21,12 +21,9 @@ import ModuleTips from '@/components/ModuleTips';
 import ModuleWorkflow from '@/components/ModuleWorkflow';
 import RoleAccessGuard from '@/components/RoleAccessGuard';
 import { getReportAccess, canAccessStatutoryReports, canAccessAIReports } from '@/lib/roleAccess';
+import { getAuthHeaders } from '@/lib/token-storage';
 
 /* ── Helpers ── */
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
   INR: '₹', USD: '$', GBP: '£', SGD: 'S$', AED: 'د.إ', AUD: 'A$',
@@ -54,6 +51,14 @@ interface ReportDef {
   apiType?: string;
   comingSoon?: boolean;
 }
+
+/* ── W4 — honest Generate buttons ──
+ * A report only gets a live Generate button when the server can actually
+ * produce it. /api/reports' switch() has NO cases for the five apiTypes below
+ * (verified — they 400 with "Invalid report type"), so those Generate buttons
+ * are visibly disabled ("Coming soon") instead of toasting a lie. */
+const UNSUPPORTED_REPORT_TYPES = new Set(['training_report', 'expense_report', 'asset_report', 'project_report', 'helpdesk_report']);
+const hasRealBackend = (r: ReportDef) => Boolean((r.apiEndpoint || r.apiType) && !UNSUPPORTED_REPORT_TYPES.has(r.apiType ?? ''));
 
 interface StatutoryReportDef {
   id: string;
@@ -459,8 +464,10 @@ export default function ReportsPage() {
     </div>
   );
 
-  // Generate Standard Report
+  // Generate Standard Report — opens the filter dialog; the dialog's
+  // Generate Report button then performs the same fetch + render.
   const handleGenerateReport = async (report: ReportDef) => {
+    if (!hasRealBackend(report)) return; // disabled buttons can never get here
     setSelectedReport(report);
     setShowFilterDialog(true);
     setFilterMonth(new Date().getMonth() + 1);
@@ -496,12 +503,15 @@ export default function ReportsPage() {
       }
 
       const res = await fetch(url, { headers: getAuthHeaders() });
-      if (!res.ok) throw new Error('Failed to generate report');
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `Failed to generate report (HTTP ${res.status})`);
+      }
       const data = await res.json();
       setReportHistory({ report: selectedReport, data });
       toast.success(`${selectedReport.name} generated successfully`);
-    } catch {
-      toast.error('Failed to generate report');
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to generate report');
     } finally {
       setReportLoading(false);
     }
@@ -1918,9 +1928,13 @@ export default function ReportsPage() {
                         <button onClick={() => toggleFavorite(report.id)} className={`p-1.5 rounded-lg hover:bg-slate-100 transition-colors ${isFav ? 'text-amber-500' : 'text-thb-text-muted hover:text-amber-500'}`}>
                           <FiStar className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
                         </button>
-                        {!report.comingSoon && (
+                        {hasRealBackend(report) ? (
                           <button onClick={() => handleGenerateReport(report)} className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 shadow-sm shadow-green-500/25 transition-colors flex-shrink-0">
                             <FiSliders className="w-3 h-3" /> Generate
+                          </button>
+                        ) : (
+                          <button type="button" disabled title="This report has no data source behind it yet" className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 text-slate-400 cursor-not-allowed rounded-lg text-xs font-medium flex-shrink-0">
+                            Coming soon
                           </button>
                         )}
                       </div>
@@ -1951,9 +1965,15 @@ export default function ReportsPage() {
                       <button onClick={() => toggleFavorite(report.id)} className="p-1.5 rounded-lg hover:bg-slate-100 transition-colors text-amber-500">
                         <FiStar className="w-4 h-4 fill-current" />
                       </button>
-                      <button onClick={() => handleGenerateReport(report)} className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 shadow-sm shadow-green-500/25 transition-colors flex-shrink-0">
-                        <FiSliders className="w-3 h-3" /> Generate
-                      </button>
+                      {hasRealBackend(report) ? (
+                        <button onClick={() => handleGenerateReport(report)} className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 shadow-sm shadow-green-500/25 transition-colors flex-shrink-0">
+                          <FiSliders className="w-3 h-3" /> Generate
+                        </button>
+                      ) : (
+                        <button type="button" disabled title="This report has no data source behind it yet" className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 text-slate-400 cursor-not-allowed rounded-lg text-xs font-medium flex-shrink-0">
+                          Coming soon
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -1988,9 +2008,13 @@ export default function ReportsPage() {
                       <button onClick={() => toggleFavorite(report.id)} className={`p-1.5 rounded-lg hover:bg-slate-100 transition-colors flex-shrink-0 ${isFav ? 'text-amber-500' : 'text-thb-text-muted hover:text-amber-500'}`} title={isFav ? 'Remove from favorites' : 'Add to favorites'}>
                         <FiStar className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
                       </button>
-                      {!report.comingSoon && (
+                      {hasRealBackend(report) ? (
                         <button onClick={() => handleGenerateReport(report)} className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-500 text-white rounded-lg text-xs font-medium hover:bg-green-600 shadow-sm shadow-green-500/25 transition-colors flex-shrink-0">
                           <FiSliders className="w-3 h-3" /> Generate
+                        </button>
+                      ) : (
+                        <button type="button" disabled title="This report has no data source behind it yet" className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 text-slate-400 cursor-not-allowed rounded-lg text-xs font-medium flex-shrink-0">
+                          Coming soon
                         </button>
                       )}
                     </div>

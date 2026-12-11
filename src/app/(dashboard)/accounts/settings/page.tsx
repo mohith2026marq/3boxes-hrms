@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function AccountsSettingsPage() {
   const { user } = useAuthStore();
@@ -31,13 +32,39 @@ export default function AccountsSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'accounts') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('accounts')
+      .then((values) => {
+        if (cancelled) return;
+        if ('fiscalYear' in values && values.fiscalYear) setFiscalYear(values.fiscalYear);
+        if ('baseCurrency' in values && values.baseCurrency) setBaseCurrency(values.baseCurrency);
+        if ('gstin' in values) setGstin(values.gstin);
+        if ('autoPostJournals' in values) setAutoPostJournals(values.autoPostJournals === 'true');
+        if ('roundOff' in values) setRoundOff(values.roundOff === 'true');
+        if ('multiCurrency' in values) setMultiCurrency(values.multiCurrency === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('accounts', {
+        fiscalYear,
+        baseCurrency,
+        gstin,
+        autoPostJournals,
+        roundOff,
+        multiCurrency,
+      });
       toast.success('Accounts settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FiSettings, FiSave, FiToggleLeft, FiToggleRight,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 function Toggle({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
   return (
@@ -31,13 +32,48 @@ export default function TravelSettingsPage() {
   const [receiptMandatoryAbove, setReceiptMandatoryAbove] = useState(500);
   const [saving, setSaving] = useState(false);
 
+  /* Load persisted values (category 'travel') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('travel')
+      .then((values) => {
+        if (cancelled) return;
+        if ('defaultClass' in values && values.defaultClass) setDefaultClass(values.defaultClass);
+        if ('preApprovalRequired' in values) setPreApprovalRequired(values.preApprovalRequired === 'true');
+        if ('autoBookFromRequest' in values) setAutoBookFromRequest(values.autoBookFromRequest === 'true');
+        if ('mealAllowance' in values) {
+          const n = Number(values.mealAllowance);
+          if (Number.isFinite(n)) setMealAllowance(n);
+        }
+        if ('accommodationLimit' in values) {
+          const n = Number(values.accommodationLimit);
+          if (Number.isFinite(n)) setAccommodationLimit(n);
+        }
+        if ('receiptMandatoryAbove' in values) {
+          const n = Number(values.receiptMandatoryAbove);
+          if (Number.isFinite(n)) setReceiptMandatoryAbove(n);
+        }
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await saveModuleSettings('travel', {
+        defaultClass,
+        preApprovalRequired,
+        autoBookFromRequest,
+        mealAllowance,
+        accommodationLimit,
+        receiptMandatoryAbove,
+      });
       toast.success('Travel & Expense settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

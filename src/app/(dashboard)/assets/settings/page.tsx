@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function AssetSettingsPage() {
   const { user } = useAuthStore();
@@ -29,13 +30,37 @@ export default function AssetSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'assets') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('assets')
+      .then((values) => {
+        if (cancelled) return;
+        if ('depreciationMethod' in values && values.depreciationMethod) setDepreciationMethod(values.depreciationMethod);
+        if ('tagPrefix' in values) setTagPrefix(values.tagPrefix);
+        if ('autoAssignOnOnboarding' in values) setAutoAssignOnOnboarding(values.autoAssignOnOnboarding === 'true');
+        if ('maintenanceReminders' in values) setMaintenanceReminders(values.maintenanceReminders === 'true');
+        if ('auditTrail' in values) setAuditTrail(values.auditTrail === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('assets', {
+        depreciationMethod,
+        tagPrefix,
+        autoAssignOnOnboarding,
+        maintenanceReminders,
+        auditTrail,
+      });
       toast.success('Asset settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

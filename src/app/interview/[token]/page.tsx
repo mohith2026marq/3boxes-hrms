@@ -76,15 +76,16 @@ export default function CandidateInterviewPage() {
   const [mcqSelected, setMcqSelected] = useState<number | null>(null);
   const [mcqShowResult, setMcqShowResult] = useState(false);
 
-  // Load invitation data
+  // Load invitation data — the token in the URL IS the credential; the
+  // server returns only this invitation's fields (no list exposure).
   useEffect(() => {
     if (!token) return;
     const loadInvitation = async () => {
       try {
-        const res = await fetch(`/api/ai-interview/invitations?limit=100`);
+        const res = await fetch(`/api/ai-interview/invitations/${token}`);
         if (res.ok) {
           const d = await res.json();
-          const inv = (d.data || []).find((i: { invitationToken: string; status: string }) => i.invitationToken === token && ['pending', 'sent', 'opened'].includes(i.status));
+          const inv = d.data;
           if (inv) {
             setInvitationData({ id: inv.id, setId: inv.setId, candidateName: inv.candidateName, candidateEmail: inv.candidateEmail });
             // Check if expired
@@ -96,6 +97,8 @@ export default function CandidateInterviewPage() {
           } else {
             setPhase('invalid');
           }
+        } else if (res.status === 410) {
+          setPhase('expired');
         } else {
           setPhase('invalid');
         }
@@ -171,10 +174,12 @@ export default function CandidateInterviewPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          // The server derives identity from the invitation token — these
+          // fields are ignored on the candidate path.
+          invitationToken: token,
           setId: invitationData.setId,
           candidateName: invitationData.candidateName,
           candidateEmail: invitationData.candidateEmail,
-          ...(invitationData && { invitationId: invitationData.id }),
         }),
       });
 
@@ -193,7 +198,7 @@ export default function CandidateInterviewPage() {
               fetch('/api/ai-interview/proctoring', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: newSession.id, eventType: 'tab_switch', severity: 'medium' }),
+                body: JSON.stringify({ sessionId: newSession.id, eventType: 'tab_switch', severity: 'medium', invitationToken: token }),
               }).catch(() => { /* proctoring logging failure is non-fatal */ });
             } catch { /* ignore */ }
           };
@@ -206,6 +211,7 @@ export default function CandidateInterviewPage() {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            invitationToken: token,
             preScreenResult: {
               salaryExpectation: preScreen.salaryExpectation,
               requiresVisa: preScreen.requiresVisa,
@@ -220,7 +226,7 @@ export default function CandidateInterviewPage() {
         });
 
         // Fetch full session with set data
-        const fullRes = await fetch(`/api/ai-interview/sessions/${newSession.id}`);
+        const fullRes = await fetch(`/api/ai-interview/sessions/${newSession.id}?invitationToken=${token}`);
         if (fullRes.ok) {
           const fullData = await fullRes.json();
           setSession(fullData.data);
@@ -261,6 +267,7 @@ export default function CandidateInterviewPage() {
           interviewType: session.set.interviewMode,
           jobTitle: session.set.roleTitle,
           history: chatMessages,
+          invitationToken: token,
         }),
       });
 
@@ -302,6 +309,7 @@ export default function CandidateInterviewPage() {
         body: JSON.stringify({
           fullTranscript: transcript,
           durationSeconds: elapsedSeconds,
+          invitationToken: token,
         }),
       });
       setPhase('thank_you');

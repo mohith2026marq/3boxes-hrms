@@ -15,10 +15,14 @@ import {
   FiX,
   FiSearch,
   FiMoreHorizontal,
+  FiChevronLeft,
+  FiChevronRight,
+  FiTrash2,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
 import { useCompanyContextStore } from '@/store/companyContextStore';
+import { getAuthHeaders } from '@/lib/token-storage';
 
 /* ──────────── Types ──────────── */
 type Priority = 'High' | 'Medium' | 'Low';
@@ -122,12 +126,6 @@ const AVATAR_GRADIENTS = [
   'from-lime-500 to-green-600',
 ];
 
-/* ──────────── Auth Helper ──────────── */
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
-
 /* ──────────── API → UI Mapper ──────────── */
 function mapApiCardToUiCard(apiCard: ApiKanbanCard): KanbanCard {
   const firstName = apiCard.assignee?.firstName ?? '';
@@ -190,6 +188,9 @@ export default function KanbanBoardPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [addColumn, setAddColumn] = useState<string>('To Do');
   const [searchQuery, setSearchQuery] = useState('');
+  const [openCardMenu, setOpenCardMenu] = useState<string | null>(null);
+  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
   const [newCard, setNewCard] = useState<NewCardForm>({
     title: '',
     description: '',
@@ -331,29 +332,58 @@ export default function KanbanBoardPage() {
     }
   };
 
-  /* ── Move Card Handler ── */
+  /* ── Move Card Handler (drag & drop, or kebab “Move left/right”) ── */
   const handleMoveCard = async (cardId: string, newColumn: string) => {
+    const card = cards.find(c => c.id === cardId);
+    if (!card || card.column === newColumn) return;
+    const prevColumn = card.column;
     // Optimistic update
     setCards(prev => prev.map(c => c.id === cardId ? { ...c, column: newColumn } : c));
     try {
-      const res = await fetch('/api/kanban', { method: 'PATCH', headers: getAuthHeaders(), body: JSON.stringify({ id: cardId, column: newColumn }) });
-      if (!res.ok) throw new Error('Failed to move card');
-    } catch {
-      toast.error('Failed to move card');
-      fetchData(); // revert
+      const res = await fetch('/api/kanban', {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ id: cardId, column: newColumn }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Failed to move card');
+      }
+    } catch (e: unknown) {
+      // Revert on error
+      setCards(prev => prev.map(c => c.id === cardId ? { ...c, column: prevColumn } : c));
+      toast.error(e instanceof Error ? e.message : 'Failed to move card');
     }
   };
 
-  /* ── Delete Card Handler ── */
+  /* ── Move card one column left/right (kebab menu click fallback) ── */
+  const moveCardByOffset = (cardId: string, offset: -1 | 1) => {
+    const card = cards.find(c => c.id === cardId);
+    if (!card) return;
+    const idx = COLUMNS.findIndex(c => c.key === card.column);
+    const target = COLUMNS[idx + offset];
+    if (!target) return;
+    handleMoveCard(cardId, target.key);
+  };
+
+  /* ── Delete Card Handler (kebab menu) ── */
   const handleDeleteCard = async (cardId: string) => {
+    const card = cards.find(c => c.id === cardId);
+    if (!card) return;
+    if (!window.confirm(`Delete "${card.title}"? This removes the card from the board.`)) return;
+    // Optimistic removal
     setCards(prev => prev.filter(c => c.id !== cardId));
     try {
       const res = await fetch(`/api/kanban?id=${cardId}&type=card`, { method: 'DELETE', headers: getAuthHeaders() });
-      if (!res.ok) throw new Error('Failed to delete card');
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Failed to delete card');
+      }
       toast.success('Card deleted');
-    } catch {
-      toast.error('Failed to delete card');
-      fetchData(); // revert
+    } catch (e: unknown) {
+      // Revert on error
+      setCards(prev => [card, ...prev.filter(c => c.id !== cardId)]);
+      toast.error(e instanceof Error ? e.message : 'Failed to delete card');
     }
   };
 
@@ -488,8 +518,22 @@ export default function KanbanBoardPage() {
                 </button>
               </div>
 
-              {/* Column Cards */}
-              <div className="flex-1 bg-slate-50/80 border border-t-0 border-thb-border rounded-b-xl p-3 space-y-3 overflow-y-auto max-h-[calc(100vh-400px)]">
+              {/* Column Cards (drag & drop target) */}
+              <div
+                className={`flex-1 bg-slate-50/80 border border-t-0 border-thb-border rounded-b-xl p-3 space-y-3 overflow-y-auto max-h-[calc(100vh-400px)] ${dragOverColumn === col.key ? 'ring-2 ring-teal-400/40' : ''}`}
+                onDragOver={e => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOverColumn(col.key);
+                }}
+                onDrop={e => {
+                  e.preventDefault();
+                  setDragOverColumn(null);
+                  const cardId = e.dataTransfer.getData('text/plain') || draggingCardId;
+                  setDraggingCardId(null);
+                  if (cardId) handleMoveCard(cardId, col.key);
+                }}
+              >
                 {columnCards.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-8 text-thb-text-muted">
                     <FiLayout className="w-8 h-8 mb-2 opacity-40" />
@@ -500,11 +544,21 @@ export default function KanbanBoardPage() {
                     const priorityStyle = PRIORITY_STYLES[card.priority];
                     const subtaskProgress = getSubtaskProgress(card.subtasksDone, card.subtasksTotal);
                     const overdue = isOverdue(card.dueDate, card.column);
+                    const columnIndex = COLUMNS.findIndex(c => c.key === card.column);
+                    const canMoveLeft = columnIndex > 0;
+                    const canMoveRight = columnIndex >= 0 && columnIndex < COLUMNS.length - 1;
 
                     return (
                       <div
                         key={card.id}
-                        className={`thb-kanban-card bg-white rounded-lg border border-thb-border border-l-[3px] ${priorityStyle.border} p-3.5 cursor-grab hover:shadow-md hover:shadow-slate-200/80 hover:-translate-y-0.5 active:cursor-grabbing active:shadow-lg transition-all duration-200 group`}
+                        draggable
+                        onDragStart={e => {
+                          setDraggingCardId(card.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          try { e.dataTransfer.setData('text/plain', card.id); } catch { /* some browsers need data set */ }
+                        }}
+                        onDragEnd={() => { setDraggingCardId(null); setDragOverColumn(null); }}
+                        className={`thb-kanban-card bg-white rounded-lg border border-thb-border border-l-[3px] ${priorityStyle.border} p-3.5 cursor-grab hover:shadow-md hover:shadow-slate-200/80 hover:-translate-y-0.5 active:cursor-grabbing active:shadow-lg transition-all duration-200 group ${draggingCardId === card.id ? 'opacity-60' : ''}`}
                       >
                         {/* Card Top: Priority + More */}
                         <div className="flex items-start justify-between mb-2">
@@ -512,9 +566,49 @@ export default function KanbanBoardPage() {
                             <span className={`w-1.5 h-1.5 rounded-full ${priorityStyle.dot}`} />
                             {card.priority}
                           </span>
-                          <button className="p-1 rounded-md text-thb-text-muted hover:text-thb-text-secondary hover:bg-slate-100 opacity-0 group-hover:opacity-100 transition-all">
-                            <FiMoreHorizontal className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="relative">
+                            <button
+                              onClick={e => { e.stopPropagation(); setOpenCardMenu(openCardMenu === card.id ? null : card.id); }}
+                              className="p-1 rounded-md text-thb-text-muted hover:text-thb-text-secondary hover:bg-slate-100 opacity-0 group-hover:opacity-100 transition-all"
+                              title="Card actions"
+                              aria-haspopup="menu"
+                              aria-expanded={openCardMenu === card.id}
+                            >
+                              <FiMoreHorizontal className="w-3.5 h-3.5" />
+                            </button>
+                            {openCardMenu === card.id && (
+                              <>
+                                <div className="fixed inset-0 z-20" onClick={() => setOpenCardMenu(null)} />
+                                <div className="absolute right-0 top-full mt-1 w-44 bg-white border border-thb-border rounded-xl shadow-lg z-30 py-1 animate-in fade-in slide-in-from-top-1" role="menu">
+                                  <button
+                                    type="button"
+                                    disabled={!canMoveLeft}
+                                    onClick={() => { setOpenCardMenu(null); moveCardByOffset(card.id, -1); }}
+                                    className={`w-full flex items-center gap-2 px-4 py-2 text-sm text-left transition-colors ${canMoveLeft ? 'text-thb-text-primary hover:bg-slate-50' : 'text-thb-text-muted cursor-not-allowed'}`}
+                                    title={canMoveLeft ? `Move to ${COLUMNS[columnIndex - 1]?.key ?? ''}` : 'No column to the left'}
+                                  >
+                                    <FiChevronLeft className="w-3.5 h-3.5" /> Move left
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!canMoveRight}
+                                    onClick={() => { setOpenCardMenu(null); moveCardByOffset(card.id, 1); }}
+                                    className={`w-full flex items-center gap-2 px-4 py-2 text-sm text-left transition-colors ${canMoveRight ? 'text-thb-text-primary hover:bg-slate-50' : 'text-thb-text-muted cursor-not-allowed'}`}
+                                    title={canMoveRight ? `Move to ${COLUMNS[columnIndex + 1]?.key ?? ''}` : 'No column to the right'}
+                                  >
+                                    <FiChevronRight className="w-3.5 h-3.5" /> Move right
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setOpenCardMenu(null); handleDeleteCard(card.id); }}
+                                    className="w-full flex items-center gap-2 px-4 py-2 text-sm text-left text-red-600 hover:bg-red-50 transition-colors"
+                                  >
+                                    <FiTrash2 className="w-3.5 h-3.5" /> Delete card
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
                         </div>
 
                         {/* Card Title */}

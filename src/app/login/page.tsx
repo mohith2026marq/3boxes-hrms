@@ -279,7 +279,7 @@ export default function LoginPage() {
         body: JSON.stringify({ email: candidateEmail }),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Failed');
+      if (!r.ok) throw new Error(d.error || d.message || 'Failed');
       setCandidateStep('verify');
       if (d.devOtp) setCandidateDevOtp(d.devOtp);
       toast.success('OTP sent — check your email');

@@ -13,92 +13,133 @@ import {
   FiTrash2,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
-import { isClientDemoMode } from '@/lib/site-mode';
 import { useAuthStore } from '@/store/authStore';
+import { getAuthHeaders } from '@/lib/token-storage';
 import ModuleTips from '@/components/ModuleTips';
 import ModuleWorkflow from '@/components/ModuleWorkflow';
 
-/* ── Types ── */
-interface SuccessorCandidate {
+/* W2B-ACCOUNTS / Fix 3 — this page is now wired to the REAL succession API.
+   Contracts (src/app/api/succession/route.ts + [id]/route.ts):
+     GET    /api/succession                → { plans, total, stats }
+            plan: { id, positionTitle, departmentId, currentHolderId,
+                    riskLevel (critical|high|medium|low), readinessStatus,
+                    notes, targetDate, createdAt, department, currentHolder,
+                    candidates: [{ id, employeeId, readinessLevel,
+                                   developmentNeeds, notes, employee }] }
+     POST   /api/succession                → create plan { positionTitle, ... }
+     POST   /api/succession { action: 'add_candidate', successionPlanId,
+                              employeeId, readinessLevel, ... }
+     PUT    /api/succession/[id]           → update plan / update_candidate /
+                                             remove_candidate
+     DELETE /api/succession/[id]            → delete plan
+   The demo candidate/position arrays were removed. The 9-box grid needs
+   performance + potential ratings which the backend does not store, so that
+   tab says so honestly instead of showing fabricated placements. */
+
+/* ── Types (API shapes) ── */
+interface EmployeeRef {
   id: string;
-  name: string;
-  currentRole: string;
-  performance: 'Low' | 'Medium' | 'High';
-  potential: 'Low' | 'Medium' | 'High';
-  readiness: 'Ready Now' | '1-2 Years' | '3+ Years';
-  skillsGap: string;
-  developmentNeeds: string;
-  department: string;
+  firstName: string;
+  lastName: string;
+  email?: string;
+  department?: { name: string } | null;
+  designation?: { title: string } | null;
 }
 
-interface KeyPosition {
+interface Candidate {
   id: string;
-  title: string;
-  incumbent: string;
-  department: string;
-  successors: string[];
-  riskLevel: 'Low' | 'Medium' | 'High' | 'Critical';
-  impact: string;
+  successionPlanId: string;
+  employeeId: string;
+  readinessLevel: string;
+  developmentNeeds: string | null;
+  notes: string | null;
+  employee: EmployeeRef | null;
+}
+
+interface Plan {
+  id: string;
+  positionTitle: string;
+  departmentId: string | null;
+  currentHolderId: string | null;
+  riskLevel: string;
+  readinessStatus: string;
+  notes: string | null;
+  targetDate: string | null;
+  createdAt: string;
+  candidates: Candidate[];
+  department: { id: string; name: string } | null;
+  currentHolder: EmployeeRef | null;
+}
+
+interface Stats {
+  criticalRoles: number;
+  successorsIdentified: number;
+  readyNow: number;
+  developmentNeeded: number;
 }
 
 /* ── Helpers ── */
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+function fullName(e: EmployeeRef | null | undefined): string {
+  if (!e) return 'Unknown';
+  return [e.firstName, e.lastName].filter(Boolean).join(' ') || 'Unknown';
 }
-// getAuthHeaders is used for API integration when available
+
+function formatDate(d: string | null | undefined) {
+  if (!d) return '—';
+  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+}
 
 function getRiskBadge(risk: string) {
   const map: Record<string, string> = {
-    Low: 'thb-badge thb-badge-success',
-    Medium: 'thb-badge thb-badge-warning',
-    High: 'bg-orange-50 text-orange-700 thb-badge',
-    Critical: 'thb-badge thb-badge-error',
+    critical: 'thb-badge thb-badge-error',
+    high: 'bg-orange-100 text-orange-700 thb-badge',
+    medium: 'thb-badge thb-badge-warning',
+    low: 'thb-badge thb-badge-success',
   };
-  return { className: map[risk] || 'thb-badge thb-badge-info', label: risk };
+  const labels: Record<string, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
+  return { className: map[risk] || 'thb-badge thb-badge-info', label: labels[risk] || risk };
 }
+
+const READINESS_LEVELS = [
+  { value: 'ready_now', label: 'Ready Now' },
+  { value: 'ready_1_2_years', label: '1-2 Years' },
+  { value: 'ready_3_5_years', label: '3-5 Years' },
+  { value: 'developing', label: 'Developing' },
+  { value: 'development_needed', label: 'Development Needed' },
+];
 
 function getReadinessBadge(readiness: string) {
   const map: Record<string, string> = {
-    'Ready Now': 'thb-badge thb-badge-success',
-    '1-2 Years': 'thb-badge thb-badge-warning',
-    '3+ Years': 'bg-slate-100 text-slate-600 thb-badge',
+    ready_now: 'thb-badge thb-badge-success',
+    ready_1_2_years: 'thb-badge thb-badge-warning',
+    ready_3_5_years: 'bg-slate-100 text-slate-600 thb-badge',
+    developing: 'bg-amber-100 text-amber-700 thb-badge',
+    development_needed: 'thb-badge thb-badge-error',
+    identified: 'thb-badge thb-badge-info',
   };
-  return { className: map[readiness] || 'thb-badge thb-badge-info', label: readiness };
+  const labels: Record<string, string> = {
+    ready_now: 'Ready Now',
+    ready_1_2_years: '1-2 Years',
+    ready_3_5_years: '3-5 Years',
+    developing: 'Developing',
+    development_needed: 'Dev Needed',
+    identified: 'Identified',
+  };
+  return { className: map[readiness] || 'thb-badge thb-badge-info', label: labels[readiness] || readiness };
 }
 
-/* ── Demo Data ── */
-const demoCandidates: SuccessorCandidate[] = isClientDemoMode() ? [
-  { id: '1', name: 'Aarav Sharma', currentRole: 'Senior Developer', performance: 'High', potential: 'High', readiness: 'Ready Now', skillsGap: 'Strategic planning (15%)', developmentNeeds: 'Executive leadership program', department: 'Engineering' },
-  { id: '2', name: 'Priya Patel', currentRole: 'Lead Designer', performance: 'High', potential: 'Medium', readiness: '1-2 Years', skillsGap: 'Budget management (30%)', developmentNeeds: 'Financial acumen training', department: 'Design' },
-  { id: '3', name: 'Rahul Verma', currentRole: 'Product Manager', performance: 'Medium', potential: 'High', readiness: '1-2 Years', skillsGap: 'Stakeholder management (20%)', developmentNeeds: 'Cross-functional leadership', department: 'Product' },
-  { id: '4', name: 'Sneha Reddy', currentRole: 'Data Analyst', performance: 'Medium', potential: 'Medium', readiness: '3+ Years', skillsGap: 'Team leadership (40%)', developmentNeeds: 'Management foundations course', department: 'Analytics' },
-  { id: '5', name: 'Vikram Singh', currentRole: 'DevOps Lead', performance: 'High', potential: 'High', readiness: 'Ready Now', skillsGap: 'Vendor negotiation (10%)', developmentNeeds: 'Strategic vendor management', department: 'Engineering' },
-  { id: '6', name: 'Meera Joshi', currentRole: 'HR Manager', performance: 'Medium', potential: 'Low', readiness: '3+ Years', skillsGap: 'Business strategy (50%)', developmentNeeds: 'MBA program', department: 'HR' },
-  { id: '7', name: 'Arjun Nair', currentRole: 'Tech Lead', performance: 'Low', potential: 'Medium', readiness: '3+ Years', skillsGap: 'Technical depth (35%)', developmentNeeds: 'Advanced architecture certification', department: 'Engineering' },
-  { id: '8', name: 'Kavya Iyer', currentRole: 'Sales Manager', performance: 'High', potential: 'Medium', readiness: '1-2 Years', skillsGap: 'P&L management (25%)', developmentNeeds: 'Finance for non-finance managers', department: 'Sales' },
-  { id: '9', name: 'Deepak Gupta', currentRole: 'Finance Analyst', performance: 'Low', potential: 'High', readiness: '1-2 Years', skillsGap: 'Communication skills (20%)', developmentNeeds: 'Executive presentation skills', department: 'Finance' },
-] : [];
+const RISK_LEVELS = [
+  { value: 'critical', label: 'Critical' },
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Low' },
+];
 
-const demoPositions: KeyPosition[] = isClientDemoMode() ? [
-  { id: '1', title: 'VP of Engineering', incumbent: 'Current VP', department: 'Engineering', successors: ['Aarav Sharma', 'Vikram Singh'], riskLevel: 'Critical', impact: 'Critical - Core technical leadership' },
-  { id: '2', title: 'Head of Design', incumbent: 'Current Head', department: 'Design', successors: ['Priya Patel'], riskLevel: 'High', impact: 'High - Brand and UX ownership' },
-  { id: '3', title: 'Director of Product', incumbent: 'Current Director', department: 'Product', successors: ['Rahul Verma', 'Kavya Iyer'], riskLevel: 'Medium', impact: 'Medium - Product roadmap impact' },
-  { id: '4', title: 'Head of Analytics', incumbent: 'Current Head', department: 'Analytics', successors: ['Sneha Reddy'], riskLevel: 'High', impact: 'High - Data-driven decisions' },
-  { id: '5', title: 'HR Director', incumbent: 'Current Director', department: 'HR', successors: ['Meera Joshi'], riskLevel: 'Medium', impact: 'Medium - People operations' },
-  { id: '6', title: 'Sales Director', incumbent: 'Current Director', department: 'Sales', successors: ['Kavya Iyer'], riskLevel: 'Low', impact: 'Low - Revenue continuity' },
-] : [];
-
-const initialForm = {
-  name: '',
-  currentRole: '',
-  department: '',
-  performance: 'Medium' as 'Low' | 'Medium' | 'High',
-  potential: 'Medium' as 'Low' | 'Medium' | 'High',
-  readiness: '1-2 Years' as 'Ready Now' | '1-2 Years' | '3+ Years',
-  skillsGap: '',
-  developmentNeeds: '',
-};
+const READINESS_STATUSES = [
+  { value: 'identified', label: 'Identified' },
+  { value: 'developing', label: 'Developing' },
+  { value: 'ready_now', label: 'Ready Now' },
+];
 
 /* ── Tips & Workflow ── */
 const successionTips = [
@@ -125,115 +166,265 @@ export default function SuccessionPage() {
   const { user } = useAuthStore();
   const isAdmin = ['super_admin', 'tenant_admin', 'ceo', 'admin'].includes(user?.role || '');
 
-  const [candidates, setCandidates] = useState(demoCandidates);
-  const [positions] = useState(demoPositions);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [stats, setStats] = useState<Stats>({ criticalRoles: 0, successorsIdentified: 0, readyNow: 0, developmentNeeded: 0 });
+  const [employees, setEmployees] = useState<EmployeeRef[]>([]);
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [activeTab, setActiveTab] = useState<'grid' | 'pipeline' | 'risk'>('grid');
+  const [activeTab, setActiveTab] = useState<'grid' | 'pipeline' | 'risk'>('pipeline');
 
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState(initialForm);
-  const [submitting, setSubmitting] = useState(false);
+  /* Plan form */
+  const [showPlanForm, setShowPlanForm] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+  const [planForm, setPlanForm] = useState({
+    positionTitle: '',
+    departmentId: '',
+    currentHolderId: '',
+    riskLevel: 'medium',
+    readinessStatus: 'identified',
+    notes: '',
+    targetDate: '',
+  });
+  const [submittingPlan, setSubmittingPlan] = useState(false);
 
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  /* Candidate form */
+  const [showCandidateForm, setShowCandidateForm] = useState(false);
+  const [candidateForm, setCandidateForm] = useState({
+    successionPlanId: '',
+    employeeId: '',
+    readinessLevel: 'developing',
+    developmentNeeds: '',
+    notes: '',
+  });
+  const [submittingCandidate, setSubmittingCandidate] = useState(false);
 
-  /* Fetch */
+  /* Candidate edit (readiness / development needs) */
+  const [editingCandidate, setEditingCandidate] = useState<{ plan: Plan; candidate: Candidate } | null>(null);
+  const [candidateEditForm, setCandidateEditForm] = useState({ readinessLevel: 'developing', developmentNeeds: '' });
+  const [savingCandidate, setSavingCandidate] = useState(false);
+
+  const [deletePlanId, setDeletePlanId] = useState<string | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<{ plan: Plan; candidate: Candidate } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  /* Fetch real plans + stats */
   const fetchData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      setLoading(true);
-      const res = await fetch('/api/employees?limit=1', { headers: getAuthHeaders() });
-      if (!res.ok) { /* use demo data */ }
-    } catch { /* use demo data */ } finally { setLoading(false); }
+      const res = await fetch('/api/succession', { headers: getAuthHeaders() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load succession plans');
+      setPlans(data.plans || []);
+      setStats(data.stats || { criticalRoles: 0, successorsIdentified: 0, readyNow: 0, developmentNeeded: 0 });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Failed to load succession plans';
+      setLoadError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  useEffect(() => { queueMicrotask(() => fetchData()); }, [fetchData]);
+  useEffect(() => { queueMicrotask(() => { fetchData(); }); }, [fetchData]);
 
-  /* Stats */
-  const keyPositions = positions.length;
-  const identifiedSuccessors = candidates.length;
-  const readyNow = candidates.filter(c => c.readiness === 'Ready Now').length;
-  const criticalGaps = positions.filter(p => p.riskLevel === 'Critical' && p.successors.length < 2).length;
+  /* Real pickers for the forms */
+  useEffect(() => {
+    queueMicrotask(async () => {
+      try {
+        const empRes = await fetch('/api/employees?limit=500', { headers: getAuthHeaders() });
+        if (empRes.ok) {
+          const data = await empRes.json();
+          setEmployees(data.employees || []);
+        }
+      } catch { /* picker stays empty */ }
+      try {
+        const deptRes = await fetch('/api/departments?limit=100', { headers: getAuthHeaders() });
+        if (deptRes.ok) {
+          const data = await deptRes.json();
+          setDepartments(data.departments || []);
+        }
+      } catch { /* picker stays empty */ }
+    });
+  }, []);
 
-  /* 9-Box Grid data */
-  const gridCells: { performance: string; potential: string; candidates: SuccessorCandidate[] }[] = [];
-  for (const perf of ['Low', 'Medium', 'High']) {
-    for (const pot of ['Low', 'Medium', 'High']) {
-      gridCells.push({ performance: perf, potential: pot, candidates: candidates.filter(c => c.performance === perf && c.potential === pot) });
-    }
-  }
-
-  function getGridCellStyle(perf: string, pot: string) {
-    if (perf === 'High' && pot === 'High') return 'bg-emerald-100 border-emerald-300';
-    if (perf === 'High' && pot === 'Medium') return 'bg-emerald-50 border-emerald-200';
-    if (perf === 'Medium' && pot === 'High') return 'bg-green-50 border-green-200';
-    if (perf === 'Medium' && pot === 'Medium') return 'bg-amber-50 border-amber-200';
-    if (perf === 'High' && pot === 'Low') return 'bg-cyan-50 border-cyan-200';
-    if (perf === 'Low' && pot === 'High') return 'bg-teal-50 border-teal-200';
-    if (perf === 'Medium' && pot === 'Low') return 'bg-orange-50 border-orange-200';
-    if (perf === 'Low' && pot === 'Medium') return 'bg-rose-50 border-rose-200';
-    return 'bg-slate-50 border-slate-200';
-  }
-
-  function getGridLabel(perf: string, pot: string) {
-    if (perf === 'High' && pot === 'High') return 'Stars';
-    if (perf === 'High' && pot === 'Medium') return 'High Performers';
-    if (perf === 'Medium' && pot === 'High') return 'High Potentials';
-    if (perf === 'Medium' && pot === 'Medium') return 'Core Contributors';
-    if (perf === 'High' && pot === 'Low') return 'Specialists';
-    if (perf === 'Low' && pot === 'High') return 'Rough Diamonds';
-    if (perf === 'Medium' && pot === 'Low') return 'Backbone';
-    if (perf === 'Low' && pot === 'Medium') return 'Up or Out';
-    return 'Underperformers';
-  }
+  /* Stats — all derived from the real API payload */
+  const keyPositions = plans.length;
+  const identifiedSuccessors = stats.successorsIdentified;
+  const readyNow = stats.readyNow;
+  const criticalGaps = plans.filter(p => p.riskLevel === 'critical' && p.candidates.length < 2).length;
 
   /* Filtered */
-  const filteredCandidates = candidates.filter(c =>
-    !search || c.name.toLowerCase().includes(search.toLowerCase()) || c.currentRole.toLowerCase().includes(search.toLowerCase()) || c.department.toLowerCase().includes(search.toLowerCase())
-  );
-  const filteredPositions = positions.filter(p =>
-    !search || p.title.toLowerCase().includes(search.toLowerCase()) || p.incumbent.toLowerCase().includes(search.toLowerCase())
-  );
+  const filteredPlans = plans.filter(p => {
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return (
+      p.positionTitle.toLowerCase().includes(q) ||
+      (p.department?.name || '').toLowerCase().includes(q) ||
+      fullName(p.currentHolder).toLowerCase().includes(q)
+    );
+  });
+  const filteredCandidates = plans.flatMap(p => p.candidates).filter(c => {
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return fullName(c.employee).toLowerCase().includes(q) ||
+      (c.employee?.designation?.title || '').toLowerCase().includes(q) ||
+      (c.employee?.department?.name || '').toLowerCase().includes(q);
+  });
 
-  /* Form handlers */
-  const handleShowAddForm = () => {
-    setForm(initialForm); setEditingId(null); setShowForm(true);
+  /* Plan form handlers */
+  const openAddPlanForm = () => {
+    setEditingPlanId(null);
+    setPlanForm({ positionTitle: '', departmentId: '', currentHolderId: '', riskLevel: 'medium', readinessStatus: 'identified', notes: '', targetDate: '' });
+    setShowPlanForm(true); setShowCandidateForm(false);
     setTimeout(() => document.getElementById('crud-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
   };
 
-  const handleShowEditForm = (c: SuccessorCandidate) => {
-    setForm({ name: c.name, currentRole: c.currentRole, department: c.department, performance: c.performance, potential: c.potential, readiness: c.readiness, skillsGap: c.skillsGap, developmentNeeds: c.developmentNeeds });
-    setEditingId(c.id); setShowForm(true);
+  const openEditPlanForm = (p: Plan) => {
+    setEditingPlanId(p.id);
+    setPlanForm({
+      positionTitle: p.positionTitle,
+      departmentId: p.departmentId || '',
+      currentHolderId: p.currentHolderId || '',
+      riskLevel: p.riskLevel,
+      readinessStatus: p.readinessStatus,
+      notes: p.notes || '',
+      targetDate: p.targetDate ? p.targetDate.split('T')[0] : '',
+    });
+    setShowPlanForm(true); setShowCandidateForm(false);
     setTimeout(() => document.getElementById('crud-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
   };
 
-  const handleCancelForm = () => { setShowForm(false); setEditingId(null); setForm(initialForm); };
+  const handleCancelPlanForm = () => { setShowPlanForm(false); setEditingPlanId(null); };
 
-  const handleSubmit = async () => {
-    if (!form.name || !form.currentRole) { toast.error('Name and role are required'); return; }
+  const handleSavePlan = async () => {
+    if (!planForm.positionTitle) { toast.error('Position title is required'); return; }
     try {
-      setSubmitting(true);
-      if (editingId) {
-        setCandidates(prev => prev.map(c => c.id === editingId ? { ...c, ...form } : c));
-        toast.success('Candidate updated');
-      } else {
-        setCandidates(prev => [{ id: Date.now().toString(), ...form }, ...prev]);
-        toast.success('Candidate added');
-      }
-      handleCancelForm();
-    } catch { toast.error('Operation failed'); } finally { setSubmitting(false); }
+      setSubmittingPlan(true);
+      const payload = {
+        positionTitle: planForm.positionTitle,
+        departmentId: planForm.departmentId || null,
+        currentHolderId: planForm.currentHolderId || null,
+        riskLevel: planForm.riskLevel,
+        readinessStatus: planForm.readinessStatus,
+        notes: planForm.notes || null,
+        targetDate: planForm.targetDate || null,
+      };
+      const res = await fetch(editingPlanId ? `/api/succession/${editingPlanId}` : '/api/succession', {
+        method: editingPlanId ? 'PUT' : 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save plan');
+      toast.success(editingPlanId ? 'Plan updated' : 'Plan created');
+      handleCancelPlanForm();
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to save plan');
+    } finally { setSubmittingPlan(false); }
   };
 
-  const handleDelete = (id: string) => {
-    setCandidates(prev => prev.filter(c => c.id !== id));
-    toast.success('Candidate removed');
-    setDeleteConfirmId(null);
+  const handleDeletePlan = async (id: string) => {
+    try {
+      setDeleting(true);
+      const res = await fetch(`/api/succession/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to delete plan');
+      toast.success('Plan deleted');
+      setDeletePlanId(null);
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to delete plan');
+    } finally { setDeleting(false); }
+  };
+
+  /* Candidate form handlers */
+  const openAddCandidateForm = (planId?: string) => {
+    setCandidateForm({ successionPlanId: planId || '', employeeId: '', readinessLevel: 'developing', developmentNeeds: '', notes: '' });
+    setShowCandidateForm(true); setShowPlanForm(false);
+    setTimeout(() => document.getElementById('crud-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
+  };
+
+  const handleCancelCandidateForm = () => { setShowCandidateForm(false); };
+
+  const handleSaveCandidate = async () => {
+    if (!candidateForm.successionPlanId || !candidateForm.employeeId) { toast.error('Select a position and an employee'); return; }
+    try {
+      setSubmittingCandidate(true);
+      const res = await fetch('/api/succession', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ action: 'add_candidate', ...candidateForm }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to add candidate');
+      toast.success('Candidate added');
+      handleCancelCandidateForm();
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to add candidate');
+    } finally { setSubmittingCandidate(false); }
+  };
+
+  /* Candidate edit */
+  const openEditCandidate = (plan: Plan, candidate: Candidate) => {
+    setEditingCandidate({ plan, candidate });
+    setCandidateEditForm({ readinessLevel: candidate.readinessLevel, developmentNeeds: candidate.developmentNeeds || '' });
+    setTimeout(() => document.getElementById('candidate-edit')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+  };
+
+  const handleSaveCandidateEdit = async () => {
+    if (!editingCandidate) return;
+    const { plan, candidate } = editingCandidate;
+    try {
+      setSavingCandidate(true);
+      const res = await fetch(`/api/succession/${plan.id}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: 'update_candidate',
+          candidateId: candidate.id,
+          readinessLevel: candidateEditForm.readinessLevel,
+          developmentNeeds: candidateEditForm.developmentNeeds || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update candidate');
+      toast.success('Candidate updated');
+      setEditingCandidate(null);
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to update candidate');
+    } finally { setSavingCandidate(false); }
+  };
+
+  const handleRemoveCandidate = async () => {
+    if (!deleteCandidate) return;
+    const { plan, candidate } = deleteCandidate;
+    try {
+      setDeleting(true);
+      const res = await fetch(`/api/succession/${plan.id}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ action: 'remove_candidate', candidateId: candidate.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to remove candidate');
+      toast.success('Candidate removed');
+      setDeleteCandidate(null);
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to remove candidate');
+    } finally { setDeleting(false); }
   };
 
   const tabs = [
-    { key: 'grid' as const, label: '9-Box Grid', icon: FiTarget },
     { key: 'pipeline' as const, label: 'Talent Pipeline', icon: FiUsers },
     { key: 'risk' as const, label: 'Risk Assessment', icon: FiAlertTriangle },
+    { key: 'grid' as const, label: '9-Box Grid', icon: FiTarget },
   ];
 
   return (
@@ -248,9 +439,14 @@ export default function SuccessionPage() {
           <p className="text-thb-text-secondary mt-1">Manage talent pipeline and succession readiness</p>
         </div>
         {isAdmin && (
-          <button onClick={handleShowAddForm} className="inline-flex items-center gap-2 px-4 py-2.5 bg-teal-500 text-white rounded-lg hover:bg-teal-600 font-medium text-sm shadow-sm shadow-teal-500/25 transition-colors">
-            <FiPlus className="w-4 h-4" />Add Successor
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => openAddCandidateForm()} className="inline-flex items-center gap-2 px-4 py-2.5 bg-teal-500 text-white rounded-lg hover:bg-teal-600 font-medium text-sm shadow-sm shadow-teal-500/25 transition-colors">
+              <FiPlus className="w-4 h-4" />Add Successor
+            </button>
+            <button onClick={openAddPlanForm} className="inline-flex items-center gap-2 px-4 py-2.5 border border-teal-500 text-teal-600 rounded-lg hover:bg-teal-50 font-medium text-sm transition-colors">
+              <FiPlus className="w-4 h-4" />Add Key Position
+            </button>
+          </div>
         )}
       </div>
 
@@ -258,7 +454,7 @@ export default function SuccessionPage() {
       <ModuleTips moduleKey="succession" title="Succession Planning Tips" tips={successionTips} userRole={user?.role} />
       <ModuleWorkflow moduleKey="succession" title="How to Build a Succession Plan" subtitle="Follow this workflow to build a robust talent pipeline" steps={successionWorkflowSteps} accentColor="blue" userRole={user?.role} />
 
-      {/* Stats Cards */}
+      {/* Stats Cards — real API stats */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="thb-card p-4">
           <div className="flex items-center gap-3">
@@ -315,100 +511,142 @@ export default function SuccessionPage() {
         </div>
       </div>
 
-      {/* Inline Form */}
-      {showForm && (
+      {/* Load error */}
+      {loadError && !loading && (
+        <div className="thb-card p-6 text-center">
+          <FiAlertTriangle className="w-10 h-10 text-red-400 mx-auto mb-3" />
+          <p className="text-thb-text-secondary font-medium">Couldn&apos;t load succession plans</p>
+          <p className="text-sm text-thb-text-muted mt-1">{loadError}</p>
+          <button onClick={() => fetchData()} className="mt-3 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-teal-500 text-white hover:bg-teal-600">
+            Try again
+          </button>
+        </div>
+      )}
+
+      {/* Plan Form (Add / Edit Key Position) */}
+      {showPlanForm && (
         <div id="crud-form" className="thb-card border-l-4 border-l-teal-500 animate-slide-in-down">
           <div className="p-6">
             <div className="flex items-center justify-between mb-6">
-              <h2 className="text-lg font-semibold text-thb-text-primary">{editingId ? 'Edit Successor' : 'Add Successor Candidate'}</h2>
-              <button onClick={handleCancelForm} className="p-2 rounded-lg text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 transition-colors"><FiX className="w-5 h-5" /></button>
+              <h2 className="text-lg font-semibold text-thb-text-primary">{editingPlanId ? 'Edit Key Position' : 'Add Key Position'}</h2>
+              <button onClick={handleCancelPlanForm} className="p-2 rounded-lg text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 transition-colors"><FiX className="w-5 h-5" /></button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Name <span className="text-red-500 font-bold">*</span></label>
-                <input type="text" value={form.name} onChange={e => setForm(p => ({ ...p, name: e.target.value }))} placeholder="Employee name" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Current Role <span className="text-red-500 font-bold">*</span></label>
-                <input type="text" value={form.currentRole} onChange={e => setForm(p => ({ ...p, currentRole: e.target.value }))} placeholder="e.g., Senior Developer" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Position Title <span className="text-red-500 font-bold">*</span></label>
+                <input type="text" value={planForm.positionTitle} onChange={e => setPlanForm(p => ({ ...p, positionTitle: e.target.value }))} placeholder="e.g., VP of Engineering" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
               </div>
               <div>
                 <label className="block text-xs font-medium text-thb-text-secondary mb-1">Department</label>
-                <input type="text" value={form.department} onChange={e => setForm(p => ({ ...p, department: e.target.value }))} placeholder="e.g., Engineering" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Performance</label>
-                <select value={form.performance} onChange={e => setForm(p => ({ ...p, performance: e.target.value as 'Low' | 'Medium' | 'High' }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400">
-                  <option value="Low">Low</option><option value="Medium">Medium</option><option value="High">High</option>
+                <select value={planForm.departmentId} onChange={e => setPlanForm(p => ({ ...p, departmentId: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  <option value="">No department</option>
+                  {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Potential</label>
-                <select value={form.potential} onChange={e => setForm(p => ({ ...p, potential: e.target.value as 'Low' | 'Medium' | 'High' }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400">
-                  <option value="Low">Low</option><option value="Medium">Medium</option><option value="High">High</option>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Current Holder</label>
+                <select value={planForm.currentHolderId} onChange={e => setPlanForm(p => ({ ...p, currentHolderId: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  <option value="">Not specified</option>
+                  {employees.map(e => <option key={e.id} value={e.id}>{fullName(e)}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Readiness</label>
-                <select value={form.readiness} onChange={e => setForm(p => ({ ...p, readiness: e.target.value as 'Ready Now' | '1-2 Years' | '3+ Years' }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400">
-                  <option value="Ready Now">Ready Now</option><option value="1-2 Years">1-2 Years</option><option value="3+ Years">3+ Years</option>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Risk Level</label>
+                <select value={planForm.riskLevel} onChange={e => setPlanForm(p => ({ ...p, riskLevel: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  {RISK_LEVELS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Skills Gap</label>
-                <input type="text" value={form.skillsGap} onChange={e => setForm(p => ({ ...p, skillsGap: e.target.value }))} placeholder="e.g., Leadership (20%)" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Readiness Status</label>
+                <select value={planForm.readinessStatus} onChange={e => setPlanForm(p => ({ ...p, readinessStatus: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  {READINESS_STATUSES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                </select>
               </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Development Needs</label>
-                <input type="text" value={form.developmentNeeds} onChange={e => setForm(p => ({ ...p, developmentNeeds: e.target.value }))} placeholder="e.g., Executive coaching" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+              <div>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Target Date</label>
+                <input type="date" value={planForm.targetDate} onChange={e => setPlanForm(p => ({ ...p, targetDate: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Notes</label>
+                <input type="text" value={planForm.notes} onChange={e => setPlanForm(p => ({ ...p, notes: e.target.value }))} placeholder="Impact if vacant, context..." className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
               </div>
             </div>
             <div className="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-thb-border">
-              <button onClick={handleCancelForm} className="px-4 py-2.5 rounded-lg border border-thb-border text-sm font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">Cancel</button>
-              <button onClick={handleSubmit} disabled={submitting} className="px-6 py-2.5 rounded-lg bg-teal-500 text-white text-sm font-medium hover:bg-teal-600 disabled:opacity-50 shadow-sm shadow-teal-500/25 transition-colors">{submitting ? 'Saving...' : editingId ? 'Update' : 'Add'}</button>
+              <button onClick={handleCancelPlanForm} className="px-4 py-2.5 rounded-lg border border-thb-border text-sm font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">Cancel</button>
+              <button onClick={handleSavePlan} disabled={submittingPlan} className="px-6 py-2.5 rounded-lg bg-teal-500 text-white text-sm font-medium hover:bg-teal-600 disabled:opacity-50 shadow-sm shadow-teal-500/25 transition-colors">{submittingPlan ? 'Saving...' : editingPlanId ? 'Update' : 'Create'} Position</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* 9-Box Grid */}
-      {activeTab === 'grid' && (
-        <div className="thb-card p-6">
-          <h3 className="text-sm font-semibold text-thb-text-secondary mb-4">9-Box Grid: Performance vs Potential</h3>
-          <div className="overflow-x-auto">
-            <div className="min-w-[500px]">
-              {/* Column Headers */}
-              <div className="grid grid-cols-4 gap-2 mb-2">
-                <div />
-                <div className="text-center text-xs font-semibold text-thb-text-secondary">Low Potential</div>
-                <div className="text-center text-xs font-semibold text-thb-text-secondary">Medium Potential</div>
-                <div className="text-center text-xs font-semibold text-thb-text-secondary">High Potential</div>
-              </div>
-              {/* Grid rows: High perf at top, Low perf at bottom */}
-              {(['High', 'Medium', 'Low'] as const).map(perf => (
-                <div key={perf} className="grid grid-cols-4 gap-2 mb-2">
-                  <div className="flex items-center justify-end pr-2">
-                    <span className="text-xs font-semibold text-thb-text-secondary">{perf} Perf</span>
-                  </div>
-                  {(['Low', 'Medium', 'High'] as const).map(pot => {
-                    const cellCandidates = candidates.filter(c => c.performance === perf && c.potential === pot);
-                    return (
-                      <div key={`${perf}-${pot}`} className={`border rounded-lg p-3 min-h-[100px] ${getGridCellStyle(perf, pot)}`}>
-                        <p className="text-[10px] font-semibold text-thb-text-muted mb-1">{getGridLabel(perf, pot)}</p>
-                        <div className="space-y-1">
-                          {cellCandidates.map(c => (
-                            <div key={c.id} className="text-[11px] font-medium text-thb-text-primary bg-white/70 rounded px-1.5 py-0.5 truncate" title={`${c.name} - ${c.currentRole}`}>
-                              {c.name}
-                            </div>
-                          ))}
-                        </div>
-                        {cellCandidates.length === 0 && <p className="text-[10px] text-thb-text-muted italic">No candidates</p>}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+      {/* Candidate Form (Add Successor) */}
+      {showCandidateForm && (
+        <div id="crud-form" className="thb-card border-l-4 border-l-teal-500 animate-slide-in-down">
+          <div className="p-6">
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-lg font-semibold text-thb-text-primary">Add Successor Candidate</h2>
+              <button onClick={handleCancelCandidateForm} className="p-2 rounded-lg text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 transition-colors"><FiX className="w-5 h-5" /></button>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Key Position <span className="text-red-500 font-bold">*</span></label>
+                <select value={candidateForm.successionPlanId} onChange={e => setCandidateForm(p => ({ ...p, successionPlanId: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  <option value="">Select position...</option>
+                  {plans.map(p => <option key={p.id} value={p.id}>{p.positionTitle}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Employee <span className="text-red-500 font-bold">*</span></label>
+                <select value={candidateForm.employeeId} onChange={e => setCandidateForm(p => ({ ...p, employeeId: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  <option value="">Select employee...</option>
+                  {employees.map(e => <option key={e.id} value={e.id}>{fullName(e)}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Readiness</label>
+                <select value={candidateForm.readinessLevel} onChange={e => setCandidateForm(p => ({ ...p, readinessLevel: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                  {READINESS_LEVELS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Development Needs</label>
+                <input type="text" value={candidateForm.developmentNeeds} onChange={e => setCandidateForm(p => ({ ...p, developmentNeeds: e.target.value }))} placeholder="e.g., Executive coaching" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-xs font-medium text-thb-text-secondary mb-1">Notes</label>
+                <input type="text" value={candidateForm.notes} onChange={e => setCandidateForm(p => ({ ...p, notes: e.target.value }))} placeholder="Context for this candidate" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-thb-border">
+              <button onClick={handleCancelCandidateForm} className="px-4 py-2.5 rounded-lg border border-thb-border text-sm font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">Cancel</button>
+              <button onClick={handleSaveCandidate} disabled={submittingCandidate} className="px-6 py-2.5 rounded-lg bg-teal-500 text-white text-sm font-medium hover:bg-teal-600 disabled:opacity-50 shadow-sm shadow-teal-500/25 transition-colors">{submittingCandidate ? 'Saving...' : 'Add Candidate'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Candidate edit inline */}
+      {editingCandidate && (
+        <div id="candidate-edit" className="thb-card p-4 border-l-4 border-l-teal-500">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-semibold text-thb-text-primary">Edit candidate — {fullName(editingCandidate.candidate.employee)}</h3>
+            <button onClick={() => setEditingCandidate(null)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100"><FiX className="w-4 h-4" /></button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-thb-text-secondary mb-1">Readiness</label>
+              <select value={candidateEditForm.readinessLevel} onChange={e => setCandidateEditForm(p => ({ ...p, readinessLevel: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400 bg-white">
+                {READINESS_LEVELS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-thb-text-secondary mb-1">Development Needs</label>
+              <input type="text" value={candidateEditForm.developmentNeeds} onChange={e => setCandidateEditForm(p => ({ ...p, developmentNeeds: e.target.value }))} placeholder="e.g., Financial acumen training" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-400" />
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-3 mt-4">
+            <button onClick={() => setEditingCandidate(null)} className="px-4 py-2 rounded-lg border border-thb-border text-sm font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">Cancel</button>
+            <button onClick={handleSaveCandidateEdit} disabled={savingCandidate} className="px-6 py-2 rounded-lg bg-teal-500 text-white text-sm font-medium hover:bg-teal-600 disabled:opacity-50 transition-colors">{savingCandidate ? 'Saving...' : 'Save'}</button>
           </div>
         </div>
       )}
@@ -416,91 +654,134 @@ export default function SuccessionPage() {
       {/* Talent Pipeline */}
       {activeTab === 'pipeline' && (
         <div className="space-y-4">
-          {/* Key Positions with successors */}
-          {filteredPositions.map(pos => {
+          {loading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => <div key={i} className="thb-card p-4 animate-pulse"><div className="h-4 bg-slate-200 rounded w-1/3 mb-3" /><div className="h-3 bg-slate-200 rounded w-2/3" /></div>)}
+            </div>
+          ) : filteredPlans.length === 0 ? (
+            <div className="thb-card p-6 text-center">
+              <FiTarget className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+              <p className="text-thb-text-secondary font-medium">No succession plans yet</p>
+              <p className="text-sm text-thb-text-muted mt-1">
+                {isAdmin ? 'Add a key position to start building the pipeline' : 'No succession plans have been created yet'}
+              </p>
+              {isAdmin && (
+                <button onClick={openAddPlanForm} className="mt-3 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-teal-500 text-white hover:bg-teal-600">
+                  <FiPlus className="w-4 h-4" />Add Key Position
+                </button>
+              )}
+            </div>
+          ) : filteredPlans.map(pos => {
             const riskBadge = getRiskBadge(pos.riskLevel);
             return (
               <div key={pos.id} className="thb-card p-4">
                 <div className="flex items-start justify-between mb-3">
                   <div>
-                    <p className="text-sm font-semibold text-thb-text-primary">{pos.title}</p>
-                    <p className="text-xs text-thb-text-muted">{pos.department} &middot; Incumbent: {pos.incumbent}</p>
+                    <p className="text-sm font-semibold text-thb-text-primary">{pos.positionTitle}</p>
+                    <p className="text-xs text-thb-text-muted">
+                      {pos.department?.name || 'No department'} &middot; Incumbent: {pos.currentHolder ? fullName(pos.currentHolder) : 'Not specified'}
+                      {pos.targetDate && <> &middot; Target {formatDate(pos.targetDate)}</>}
+                    </p>
                   </div>
-                  <span className={riskBadge.className}>{riskBadge.label}</span>
+                  <div className="flex items-center gap-2">
+                    <span className={riskBadge.className}>{riskBadge.label}</span>
+                    {isAdmin && (
+                      <div className="flex items-center gap-1">
+                        <button onClick={() => openEditPlanForm(pos)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-teal-500 hover:bg-teal-50 transition-colors" title="Edit position"><FiEdit2 className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => setDeletePlanId(deletePlanId === pos.id ? null : pos.id)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-red-500 hover:bg-red-50 transition-colors" title="Delete position"><FiTrash2 className="w-3.5 h-3.5" /></button>
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {deletePlanId === pos.id && (
+                  <div className="mb-3 p-3 bg-red-50 rounded-lg flex items-center justify-between">
+                    <span className="text-sm text-red-700">Delete &quot;{pos.positionTitle}&quot; and its candidates?</span>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => handleDeletePlan(pos.id)} disabled={deleting} className="px-3 py-1.5 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 transition-colors">{deleting ? 'Deleting...' : 'Confirm'}</button>
+                      <button onClick={() => setDeletePlanId(null)} className="px-3 py-1.5 border border-thb-border text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors">Cancel</button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-2">
-                  {pos.successors.map(name => {
-                    const successor = candidates.find(c => c.name === name);
-                    if (!successor) return null;
-                    const readyBadge = getReadinessBadge(successor.readiness);
+                  {pos.candidates.map(candidate => {
+                    const readyBadge = getReadinessBadge(candidate.readinessLevel);
                     return (
-                      <div key={successor.id} className="flex items-center justify-between p-2 bg-slate-50 rounded-lg">
+                      <div key={candidate.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 bg-slate-50 rounded-lg">
                         <div className="flex items-center gap-3">
                           <div>
-                            <p className="text-sm font-medium text-thb-text-primary">{successor.name}</p>
-                            <p className="text-xs text-thb-text-muted">{successor.currentRole}</p>
+                            <p className="text-sm font-medium text-thb-text-primary">{fullName(candidate.employee)}</p>
+                            <p className="text-xs text-thb-text-muted">
+                              {candidate.employee?.designation?.title || '—'} &middot; {candidate.employee?.department?.name || 'No department'}
+                            </p>
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className={readyBadge.className}>{readyBadge.label}</span>
+                          {candidate.developmentNeeds && <span className="text-xs text-amber-600 truncate max-w-[160px]" title={candidate.developmentNeeds}>{candidate.developmentNeeds}</span>}
                           {isAdmin && (
                             <div className="flex items-center gap-1">
-                              <button onClick={() => handleShowEditForm(successor)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-teal-500 hover:bg-teal-50 transition-colors" title="Edit"><FiEdit2 className="w-3.5 h-3.5" /></button>
-                              <button onClick={() => setDeleteConfirmId(successor.id)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-red-500 hover:bg-red-50 transition-colors" title="Delete"><FiTrash2 className="w-3.5 h-3.5" /></button>
+                              <button onClick={() => openEditCandidate(pos, candidate)} className="p-1.5 rounded-lg text-thb-text-muted hover:text-teal-500 hover:bg-teal-50 transition-colors" title="Edit candidate"><FiEdit2 className="w-3.5 h-3.5" /></button>
+                              <button onClick={() => setDeleteCandidate({ plan: pos, candidate })} className="p-1.5 rounded-lg text-thb-text-muted hover:text-red-500 hover:bg-red-50 transition-colors" title="Remove candidate"><FiTrash2 className="w-3.5 h-3.5" /></button>
                             </div>
                           )}
                         </div>
                       </div>
                     );
                   })}
-                  {pos.successors.length === 0 && <p className="text-xs text-thb-text-muted italic">No successors identified</p>}
+                  {pos.candidates.length === 0 && <p className="text-xs text-thb-text-muted italic">No successors identified</p>}
+                  {isAdmin && (
+                    <button onClick={() => openAddCandidateForm(pos.id)} className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-600 hover:text-teal-700">
+                      <FiPlus className="w-3 h-3" />Add candidate to this position
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
 
           {/* Readiness Score Cards */}
-          <div className="thb-card p-4">
-            <h3 className="text-xs font-semibold text-thb-text-secondary uppercase tracking-wider mb-3">Readiness Scoring</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredCandidates.map(c => (
-                <div key={c.id} className="p-3 border border-thb-border rounded-lg">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="text-sm font-medium text-thb-text-primary">{c.name}</p>
-                    <span className={getReadinessBadge(c.readiness).className}>{c.readiness}</span>
-                  </div>
-                  <p className="text-xs text-thb-text-muted mb-1">{c.currentRole} &middot; {c.department}</p>
-                  <div className="space-y-1 mt-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-thb-text-secondary">Skills Gap</span>
-                      <span className="text-amber-600 font-medium">{c.skillsGap || 'None'}</span>
+          {filteredCandidates.length > 0 && (
+            <div className="thb-card p-4">
+              <h3 className="text-xs font-semibold text-thb-text-secondary uppercase tracking-wider mb-3">Readiness Scoring</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {filteredCandidates.map(c => {
+                  const readyBadge = getReadinessBadge(c.readinessLevel);
+                  return (
+                    <div key={c.id} className="p-3 border border-thb-border rounded-lg">
+                      <div className="flex items-center justify-between mb-2">
+                        <p className="text-sm font-medium text-thb-text-primary">{fullName(c.employee)}</p>
+                        <span className={readyBadge.className}>{readyBadge.label}</span>
+                      </div>
+                      <p className="text-xs text-thb-text-muted mb-1">
+                        {c.employee?.designation?.title || '—'} &middot; {c.employee?.department?.name || 'No department'}
+                      </p>
+                      <div className="space-y-1 mt-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-thb-text-secondary">Development</span>
+                          <span className="text-green-600 font-medium truncate ml-2 max-w-[150px]">{c.developmentNeeds || 'None'}</span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-thb-text-secondary">Development</span>
-                      <span className="text-green-600 font-medium truncate ml-2 max-w-[150px]">{c.developmentNeeds || 'None'}</span>
-                    </div>
-                  </div>
-                </div>
-              ))}
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Delete Confirmation inline */}
-          {deleteConfirmId && (() => {
-            const c = candidates.find(x => x.id === deleteConfirmId);
-            if (!c) return null;
-            return (
-              <div className="thb-card p-4 border-l-4 border-l-red-500 bg-red-50">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-red-700 font-medium">Remove &quot;{c.name}&quot; from succession pipeline?</span>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => handleDelete(c.id)} className="px-3 py-1.5 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 transition-colors">Confirm</button>
-                    <button onClick={() => setDeleteConfirmId(null)} className="px-3 py-1.5 border border-thb-border text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors">Cancel</button>
-                  </div>
+          {/* Remove candidate confirmation inline */}
+          {deleteCandidate && (
+            <div className="thb-card p-4 border-l-4 border-l-red-500 bg-red-50">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-red-700 font-medium">Remove &quot;{fullName(deleteCandidate.candidate.employee)}&quot; from &quot;{deleteCandidate.plan.positionTitle}&quot;?</span>
+                <div className="flex items-center gap-2">
+                  <button onClick={handleRemoveCandidate} disabled={deleting} className="px-3 py-1.5 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 transition-colors">{deleting ? 'Removing...' : 'Confirm'}</button>
+                  <button onClick={() => setDeleteCandidate(null)} className="px-3 py-1.5 border border-thb-border text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors">Cancel</button>
                 </div>
               </div>
-            );
-          })()}
+            </div>
+          )}
         </div>
       )}
 
@@ -516,55 +797,102 @@ export default function SuccessionPage() {
                     <th className="text-left px-4 py-3 text-xs font-semibold text-thb-text-secondary uppercase tracking-wider">Department</th>
                     <th className="text-left px-4 py-3 text-xs font-semibold text-thb-text-secondary uppercase tracking-wider">Successors</th>
                     <th className="text-left px-4 py-3 text-xs font-semibold text-thb-text-secondary uppercase tracking-wider">Risk Level</th>
-                    <th className="text-left px-4 py-3 text-xs font-semibold text-thb-text-secondary uppercase tracking-wider">Impact if Vacant</th>
+                    <th className="text-left px-4 py-3 text-xs font-semibold text-thb-text-secondary uppercase tracking-wider">Notes</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredPositions.length === 0 ? (
+                  {loading ? (
+                    <tr><td colSpan={5} className="px-4 py-8 text-center text-thb-text-muted">Loading…</td></tr>
+                  ) : filteredPlans.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-12 text-center">
                         <FiAlertTriangle className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
                         <p className="text-thb-text-secondary font-medium">No positions found</p>
+                        <p className="text-sm text-thb-text-muted mt-1">No succession plans exist yet</p>
                       </td>
                     </tr>
-                  ) : (
-                    filteredPositions.map(p => {
-                      const riskBadge = getRiskBadge(p.riskLevel);
-                      return (
-                        <tr key={p.id} className="border-b border-thb-border/50 hover:bg-slate-50/50 transition-colors">
-                          <td className="px-4 py-3 text-sm font-medium text-thb-text-primary">{p.title}</td>
-                          <td className="px-4 py-3 text-sm text-thb-text-secondary">{p.department}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex flex-wrap gap-1">
-                              {p.successors.map(s => (
-                                <span key={s} className="thb-badge thb-badge-primary">{s}</span>
-                              ))}
-                              {p.successors.length === 0 && <span className="text-xs text-thb-text-muted italic">None identified</span>}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3"><span className={riskBadge.className}>{riskBadge.label}</span></td>
-                          <td className="px-4 py-3 text-sm text-thb-text-secondary truncate max-w-[200px]">{p.impact}</td>
-                        </tr>
-                      );
-                    })
-                  )}
+                  ) : filteredPlans.map(p => {
+                    const riskBadge = getRiskBadge(p.riskLevel);
+                    return (
+                      <tr key={p.id} className="border-b border-thb-border/50 hover:bg-slate-50/50 transition-colors">
+                        <td className="px-4 py-3 text-sm font-medium text-thb-text-primary">{p.positionTitle}</td>
+                        <td className="px-4 py-3 text-sm text-thb-text-secondary">{p.department?.name || '—'}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1">
+                            {p.candidates.map(c => (
+                              <span key={c.id} className="thb-badge thb-badge-primary">{fullName(c.employee)}</span>
+                            ))}
+                            {p.candidates.length === 0 && <span className="text-xs text-thb-text-muted italic">None identified</span>}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3"><span className={riskBadge.className}>{riskBadge.label}</span></td>
+                        <td className="px-4 py-3 text-sm text-thb-text-secondary truncate max-w-[200px]">{p.notes || '—'}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
 
-          {/* Risk Summary */}
+          {/* Risk Summary — computed from real plans */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {(['Critical', 'High', 'Medium', 'Low'] as const).map(level => {
-              const count = positions.filter(p => p.riskLevel === level).length;
+            {(['critical', 'high', 'medium', 'low'] as const).map(level => {
+              const count = plans.filter(p => p.riskLevel === level).length;
               return (
                 <div key={level} className="thb-card p-4">
-                  <p className="text-xs font-medium text-thb-text-secondary">{level} Risk</p>
-                  <p className={`text-xl font-bold mt-1 ${level === 'Critical' ? 'text-red-600' : level === 'High' ? 'text-orange-600' : level === 'Medium' ? 'text-amber-600' : 'text-emerald-600'}`}>{count}</p>
+                  <p className="text-xs font-medium text-thb-text-secondary">{level.charAt(0).toUpperCase() + level.slice(1)} Risk</p>
+                  <p className={`text-xl font-bold mt-1 ${level === 'critical' ? 'text-red-600' : level === 'high' ? 'text-orange-600' : level === 'medium' ? 'text-amber-600' : 'text-emerald-600'}`}>{count}</p>
                   <p className="text-xs text-thb-text-muted">positions</p>
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* 9-Box Grid — kept as structure, honestly empty: the succession API
+          stores readiness but no performance/potential ratings, so there is
+          nothing real to place in the grid yet. */}
+      {activeTab === 'grid' && (
+        <div className="space-y-4">
+          <div className="thb-card p-6 text-center">
+            <FiTarget className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+            <p className="text-thb-text-secondary font-medium">No 9-box placements yet</p>
+            <p className="text-sm text-thb-text-muted mt-1">
+              The 9-box grid needs performance and potential ratings for each candidate — the succession
+              backend does not store those yet, so no cells are filled rather than guessed.
+            </p>
+          </div>
+          <div className="thb-card p-6">
+            <h3 className="text-sm font-semibold text-thb-text-secondary mb-4">9-Box Grid: Performance vs Potential</h3>
+            <div className="overflow-x-auto">
+              <div className="min-w-[500px]">
+                {/* Column Headers */}
+                <div className="grid grid-cols-4 gap-2 mb-2">
+                  <div />
+                  <div className="text-center text-xs font-semibold text-thb-text-secondary">Low Potential</div>
+                  <div className="text-center text-xs font-semibold text-thb-text-secondary">Medium Potential</div>
+                  <div className="text-center text-xs font-semibold text-thb-text-secondary">High Potential</div>
+                </div>
+                {/* Grid rows: High perf at top, Low perf at bottom */}
+                {(['High', 'Medium', 'Low'] as const).map(perf => (
+                  <div key={perf} className="grid grid-cols-4 gap-2 mb-2">
+                    <div className="flex items-center justify-end pr-2">
+                      <span className="text-xs font-semibold text-thb-text-secondary">{perf} Perf</span>
+                    </div>
+                    {(['Low', 'Medium', 'High'] as const).map(pot => (
+                      <div key={`${perf}-${pot}`} className="border rounded-lg p-3 min-h-[100px] bg-slate-50 border-slate-200">
+                        <p className="text-[10px] font-semibold text-thb-text-muted mb-1">
+                          {perf === 'High' && pot === 'High' ? 'Stars' : perf === 'Medium' && pot === 'High' ? 'High Potentials' : perf === 'Medium' && pot === 'Medium' ? 'Core Contributors' : '—'}
+                        </p>
+                        <p className="text-[10px] text-thb-text-muted italic">No candidates</p>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -105,6 +105,7 @@ function mapRoom(r: Record<string, unknown>) {
     facilities: parseJsonArray(r.facilities).map(String),
     image: (r.image as string) || '/file.svg',
     description: (r.description as string) || '',
+    location: (r.location as string) || null,
   };
 }
 

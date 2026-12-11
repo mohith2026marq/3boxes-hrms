@@ -365,6 +365,8 @@ model Department {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  successionPlans  SuccessionPlan[]  @relation("SuccessionPlan_Department")
+
   @@index([companyId])
   @@index([branchId])
 }
@@ -666,6 +668,11 @@ model Employee {
   socialComments         SocialComment[]     @relation("SocialComment_Author")
   kanbanBoardsCreated    KanbanBoard[]       @relation("KanbanBoard_Creator")
   kanbanCardsAssigned    KanbanCard[]        @relation("KanbanCard_Assignee")
+  crmLeadsAssigned      CrmLead[]           @relation("CrmLead_Assignee")
+  crmDealsOwned         CrmDeal[]           @relation("CrmDeal_Owner")
+  crmActivities         CrmActivity[]       @relation("CrmActivity_Employee")
+  successionPlanHolder  SuccessionPlan[]    @relation("SuccessionPlan_CurrentHolder")
+  successionCandidates  SuccessionCandidate[] @relation("SuccessionCandidate_Employee")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -5300,6 +5307,7 @@ model FileVersion {
   versionNumber Int
   sizeBytes     Int
   storagePath   String
+  contentBase64 String?  // base64 data URL of the uploaded bytes (same storage architecture as MeetingAttachment); null = metadata-only version
   mimeType      String?
   checksum      String?  // SHA-256 for integrity
   uploadedById  String
@@ -9564,4 +9572,161 @@ model CompanyLetterhead {
   updatedAt      DateTime @updatedAt
 
   @@index([companyId])
+}
+
+// ============ CRM (Customer Relationship Management) — REAL persistence ============
+// Previously the /api/crm/* routes returned hardcoded demo arrays and POST/PUT/DELETE
+// fabricated success without touching the database. These models make the CRM module
+// real: every lead/contact/deal/activity written in the UI persists here.
+
+model CrmLead {
+  id              String   @id @default(cuid())
+  firstName       String
+  lastName        String   @default("")
+  email           String?
+  phone           String?
+  company         String?
+  title           String?
+  source          String   @default("Website") // Website | Referral | LinkedIn | Events | Cold Call | Partner | Other
+  status          String   @default("New") // New | Contacted | Qualified | Converted | Unqualified
+  score           Int      @default(0)
+  temperature     String   @default("Warm") // Hot | Warm | Cold
+  estimatedValue  Int      @default(0)
+  assignedToId    String?  // Employee.id
+  assignedTo      Employee? @relation("CrmLead_Assignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  notes           String?
+  lastActivityAt  DateTime?
+  companyId       String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  contacts              CrmContact[]
+  deals                 CrmDeal[]           @relation("CrmDeal_Lead")
+  activities            CrmActivity[]       @relation("CrmLead_Activities")
+
+  @@index([companyId])
+  @@index([status])
+  @@index([assignedToId])
+}
+
+model CrmContact {
+  id              String   @id @default(cuid())
+  firstName       String
+  lastName        String   @default("")
+  email           String?
+  phone           String?
+  company         String?
+  designation     String?
+  source          String   @default("Website")
+  status          String   @default("Active") // Active | Inactive | Customer
+  leadId          String?  // link to originating lead when converted
+  lead            CrmLead? @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  address         String?
+  notes           String?
+  lastActivityAt  DateTime?
+  companyId       String?
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  activities            CrmActivity[]       @relation("CrmContact_Activities")
+  deals                 CrmDeal[]
+
+  @@index([companyId])
+  @@index([leadId])
+  @@index([email])
+}
+
+model CrmDeal {
+  id              String   @id @default(cuid())
+  name            String
+  contactId       String?
+  contact         CrmContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  leadId          String?
+  lead            CrmLead?  @relation("CrmDeal_Lead", fields: [leadId], references: [id], onDelete: SetNull)
+  stage          String   @default("Qualification") // Qualification | Needs Analysis | Value Proposition | Decision | Negotiation | Closed Won | Closed Lost
+  amount         Int      @default(0)
+  currency       String   @default("INR")
+  probability    Int      @default(50)
+  expectedCloseDate DateTime?
+  closedAt       DateTime?
+  ownerId        String?  // Employee.id — deal owner
+  owner          Employee? @relation("CrmDeal_Owner", fields: [ownerId], references: [id], onDelete: SetNull)
+  description    String?
+  nextStep       String?
+  companyId      String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  activities            CrmActivity[]       @relation("CrmDeal_Activities")
+
+  @@index([companyId])
+  @@index([stage])
+  @@index([contactId])
+}
+
+model CrmActivity {
+  id              String   @id @default(cuid())
+  type            String   @default("call") // call | email | meeting | note | task
+  subject         String
+  description     String?
+  outcome         String?  // completed | scheduled | planned
+  dueAt           DateTime?
+  completedAt     DateTime?
+  leadId          String?
+  lead            CrmLead? @relation("CrmLead_Activities", fields: [leadId], references: [id], onDelete: Cascade)
+  contactId       String?
+  contact         CrmContact? @relation("CrmContact_Activities", fields: [contactId], references: [id], onDelete: Cascade)
+  dealId          String?
+  deal            CrmDeal? @relation("CrmDeal_Activities", fields: [dealId], references: [id], onDelete: Cascade)
+  employeeId      String?
+  employee        Employee? @relation("CrmActivity_Employee", fields: [employeeId], references: [id], onDelete: SetNull)
+  companyId       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([companyId])
+  @@index([leadId])
+  @@index([contactId])
+  @@index([dealId])
+}
+
+// ============ Succession Planning — model was referenced by /api/succession but never added ============
+model SuccessionPlan {
+  id              String   @id @default(cuid())
+  positionTitle   String
+  departmentId    String?
+  department      Department? @relation("SuccessionPlan_Department", fields: [departmentId], references: [id], onDelete: SetNull)
+  currentHolderId String?
+  currentHolder   Employee? @relation("SuccessionPlan_CurrentHolder", fields: [currentHolderId], references: [id], onDelete: SetNull)
+  riskLevel       String   @default("medium") // low | medium | high | critical
+  readinessStatus String   @default("identified") // identified | developing | ready_now
+  notes           String?
+  targetDate      DateTime?
+  companyId       String?
+  isActive        Boolean  @default(true)
+  candidates      SuccessionCandidate[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([companyId])
+  @@index([riskLevel])
+}
+
+model SuccessionCandidate {
+  id              String   @id @default(cuid())
+  successionPlanId String
+  successionPlan  SuccessionPlan @relation(fields: [successionPlanId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee @relation("SuccessionCandidate_Employee", fields: [employeeId], references: [id], onDelete: Cascade)
+  readinessLevel  String   @default("developing") // ready_now | developing | development_needed
+  developmentNeeds String?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([successionPlanId])
+  @@index([employeeId])
 }

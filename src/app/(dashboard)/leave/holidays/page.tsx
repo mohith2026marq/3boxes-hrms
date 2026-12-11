@@ -42,7 +42,7 @@ export default function HolidaysPage() {
       const r = await fetch(`/api/holidays?${params.toString()}${sq ? `&${sq}` : ''}`, { headers: getAuthHeaders() });
       if (!r.ok) throw new Error('Failed to load holidays');
       const d = await r.json();
-      const list = d.holidays || [];
+      const list = d.data || d.holidays || [];
       const mapped = list.map((h: Record<string, unknown>) => ({
         date: String(h.date || ''),
         day: h.day ? String(h.day) : getDayName(String(h.date || '')),

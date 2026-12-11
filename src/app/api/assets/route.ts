@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { getDb } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
 
 function corsHeaders() {
@@ -38,10 +38,25 @@ export async function GET(request: Request) {
     const limit = parseInt(searchParams.get('limit') || '20');
     const category = searchParams.get('category');
     const status = searchParams.get('status');
+    // W2B-ACCOUNTS / Fix 4 — honor the `type` filter the IT Admin module
+    // sends (`?type=it|software|network|security`). The Asset model has a
+    // `category` column (laptop, desktop, phone, tablet, monitor, other …)
+    // so we filter on it:
+    //   * type=it        → the IT device categories
+    //   * any other type → exact category match (free-form category string)
+    // The response shape stays `{ assets, pagination }` — that is exactly what
+    // the Assets module page (`data.assets || []`) and the IT Admin pages
+    // (fixed in this wave) both read.
+    const type = searchParams.get('type');
 
     const where: Record<string, unknown> = {};
     if (category) where.category = category;
     if (status) where.status = status;
+    if (type === 'it') {
+      where.category = { in: ['laptop', 'desktop', 'phone', 'tablet', 'monitor'] };
+    } else if (type) {
+      where.category = type;
+    }
 
     const [assets, total] = await Promise.all([
       db.asset.findMany({

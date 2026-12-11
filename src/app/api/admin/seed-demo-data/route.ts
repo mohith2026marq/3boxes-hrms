@@ -5,7 +5,7 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
-import { isClientDemoMode } from '@/lib/site-mode';
+import { isDemoMode } from '@/lib/site-mode';
 
 export async function OPTIONS() {
   return NextResponse.json({}, {
@@ -27,6 +27,12 @@ export async function POST(request: Request) {
     if (!decoded) return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
     if (!['super_admin', 'tenant_admin', 'ceo', 'admin'].includes(decoded.role as string)) {
       return NextResponse.json({ error: 'Only admins can seed data' }, { status: 403 });
+    }
+
+    // Server-side demo guard: on LIVE deployments this endpoint must never
+    // write random seed rows into the real business tables.
+    if (!isDemoMode(request)) {
+      return NextResponse.json({ error: 'Demo data seeding is disabled on live deployments — real employee records would be polluted.' }, { status: 403 });
     }
 
     const body = await request.json();

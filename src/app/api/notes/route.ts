@@ -94,9 +94,16 @@ export async function PATCH(request: NextRequest) {
     const { id, ...updates } = body;
     if (!id) return NextResponse.json({ error: 'Note id is required' }, { status: 400 });
 
-    if (updates.tags) updates.tags = JSON.stringify(updates.tags);
+    // Field whitelist — creator/audit fields are server-owned.
+    const data: Record<string, unknown> = {};
+    if (typeof updates.title === 'string') data.title = updates.title;
+    if (typeof updates.content === 'string') data.content = updates.content;
+    if (typeof updates.category === 'string' && ['hr', 'meeting', 'policy', 'personal'].includes(updates.category)) data.category = updates.category;
+    if (typeof updates.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(updates.color)) data.color = updates.color;
+    if (updates.isPinned !== undefined) data.isPinned = Boolean(updates.isPinned);
+    if (updates.tags !== undefined) data.tags = JSON.stringify(updates.tags);
 
-    const note = await db.note.update({ where: { id }, data: updates });
+    const note = await db.note.update({ where: { id }, data });
     return NextResponse.json({ note });
   } catch (error) {
     console.error('PATCH notes error:', error);

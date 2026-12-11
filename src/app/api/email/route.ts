@@ -197,9 +197,15 @@ export async function PATCH(request: NextRequest) {
     const { id, ...updates } = body;
     if (!id) return NextResponse.json({ error: 'Email id is required' }, { status: 400 });
 
-    if (updates.labels) updates.labels = JSON.stringify(updates.labels);
+    // Field whitelist — only client-toggleable email fields; everything else
+    // (sender, thread, priority, recipients…) is server-owned.
+    const data: Record<string, unknown> = {};
+    if (updates.isRead !== undefined) data.isRead = Boolean(updates.isRead);
+    if (updates.isStarred !== undefined) data.isStarred = Boolean(updates.isStarred);
+    if (typeof updates.folder === 'string' && ['inbox', 'sent', 'drafts', 'starred', 'archive', 'trash'].includes(updates.folder)) data.folder = updates.folder;
+    if (updates.labels !== undefined) data.labels = JSON.stringify(updates.labels);
 
-    const email = await db.emailMessage.update({ where: { id }, data: updates });
+    const email = await db.emailMessage.update({ where: { id }, data });
     return NextResponse.json({ email });
   } catch (error) {
     console.error('PATCH email error:', error);

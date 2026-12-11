@@ -730,7 +730,10 @@ export async function POST(request: Request) {
       console.warn('[Employees POST] schema column ensure failed (non-fatal):', syncErr);
     }
 
-    // Try auth but allow demo mode
+    // Auth is mandatory for writes: invalid/missing tokens get a 401 (demo
+    // deployments are still allowed so the showcase can create records).
+    // Previously an invalid JWT silently continued as "demo mode", allowing
+    // unauthenticated employee creation.
     let isAuthed = false;
     let decodedUserId: string | undefined;
 
@@ -751,7 +754,13 @@ export async function POST(request: Request) {
           }
         }
       } catch {
-        // Continue in demo mode
+        // fall through to the demo-mode check below
+      }
+    }
+    if (!isAuthed) {
+      const { isDemoMode } = await import('@/lib/site-mode');
+      if (!isDemoMode(request)) {
+        return NextResponse.json({ error: 'Authentication required to create employees' }, { status: 401, headers: corsHeaders() });
       }
     }
 

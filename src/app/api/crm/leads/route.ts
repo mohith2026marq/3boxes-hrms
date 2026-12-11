@@ -1,98 +1,224 @@
 import { NextResponse } from 'next/server';
+import { getDb } from '@/lib/tenant-db';
+import { getCompanyFilter } from '@/lib/companyScope';
+import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
+import { Prisma } from '@/generated/prisma/client';
 
 /* ───────────────────────────────────────────────────────────────
-   3Boxes HRMS — CRM Leads API
-   CRUD operations for CRM leads.
+   3Boxes HRMS — CRM Leads API (REAL persistence)
+
+   GET  /api/crm/leads?search&status&source&temperature&page&limit
+        → { leads, total, page, limit, totalPages, stats }
+   POST /api/crm/leads  (admin/HR roles) → 201 { lead, message }
+
+   Rows live in the CrmLead table on the caller's tenant database.
+   Reads: any authenticated user (company-scoped). Writes: WRITE_ROLES.
    ─────────────────────────────────────────────────────────────── */
 
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
+const WRITE_ROLES = ['super_admin', 'tenant_admin', 'ceo', 'admin', 'company_hr_admin', 'hr_admin', 'hrhead', 'recruitmenthead', 'recruiter', 'recruiter_admin'];
+
+function json(data: unknown, status = 200) {
+  return NextResponse.json(data as Record<string, unknown>, { status, headers: CORS });
+}
+
+async function requireUser(request: Request): Promise<{ userId: string; role: string; email: string } | null> {
+  const token = getTokenFromHeaders(request);
+  if (!token) return null;
+  const decoded = await verifyToken(token);
+  if (!decoded || !decoded.userId) return null;
+  return {
+    userId: String(decoded.userId),
+    role: String((decoded as { role?: string }).role || 'employee'),
+    email: String((decoded as { email?: string }).email || ''),
+  };
+}
+
+/** 'Hot' for >=70, 'Warm' for >=40, 'Cold' below (same thresholds as before). */
+function temperatureForScore(score: number): string {
+  return score >= 70 ? 'Hot' : score >= 40 ? 'Warm' : 'Cold';
+}
+
+/** Company scope from getCompanyFilter() spread onto a typed where-input. */
+function scopedCompanyId(companyFilter: Record<string, unknown> | null): string | undefined {
+  if (companyFilter && 'companyId' in companyFilter && typeof companyFilter.companyId === 'string') {
+    return companyFilter.companyId;
+  }
+  return undefined;
+}
+
+type LeadRow = Prisma.CrmLeadGetPayload<{ include: { assignedTo: { select: { firstName: true; lastName: true } } } }>;
+
+/** Map a DB row to the exact page-facing lead shape the CRM pages render. */
+function mapLead(l: LeadRow) {
+  const assignee = l.assignedTo ? `${l.assignedTo.firstName} ${l.assignedTo.lastName || ''}`.trim() : '';
+  return {
+    id: l.id,
+    firstName: l.firstName,
+    lastName: l.lastName || '',
+    email: l.email || '',
+    phone: l.phone || '',
+    company: l.company || '',
+    source: l.source,
+    status: l.status,
+    score: l.score,
+    temperature: l.temperature,
+    assignedTo: assignee || 'Unassigned',
+    estimatedValue: l.estimatedValue,
+    notes: l.notes || '',
+    createdAt: l.createdAt ? new Date(l.createdAt).toISOString().slice(0, 10) : '',
+  };
+}
+
+export async function OPTIONS() {
+  return NextResponse.json({}, { headers: CORS });
+}
+
 export async function GET(request: Request) {
+  const db = await getDb(request);
   try {
+    const user = await requireUser(request);
+    if (!user) return json({ error: 'Unauthorized' }, 401);
+
+    const companyFilter = await getCompanyFilter(request);
+    if (companyFilter === null) return json({ error: 'Unauthorized' }, 401);
+    const companyId = scopedCompanyId(companyFilter);
+
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get('search') || '';
+    const search = (searchParams.get('search') || '').trim();
     const status = searchParams.get('status') || 'All';
     const source = searchParams.get('source') || 'All';
     const temperature = searchParams.get('temperature') || 'All';
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20));
 
-    // Demo data
-    const leads = [
-      { id: 1, firstName: 'Arun', lastName: 'Mehta', email: 'arun@zenith.com', company: 'Zenith Corp.', source: 'Website', status: 'New', score: 82, temperature: 'Hot', assignedTo: 'Arjun Mehta', estimatedValue: 2500000 },
-      { id: 2, firstName: 'Deepa', lastName: 'Reddy', email: 'deepa@pinnacle.com', company: 'Pinnacle Systems', source: 'Referral', status: 'Contacted', score: 71, temperature: 'Hot', assignedTo: 'Vikram Patel', estimatedValue: 1800000 },
-      { id: 3, firstName: 'Suresh', lastName: 'Menon', email: 'suresh@apex.com', company: 'Apex Industries', source: 'LinkedIn', status: 'Qualified', score: 65, temperature: 'Warm', assignedTo: 'Priya Sharma', estimatedValue: 3200000 },
-      { id: 4, firstName: 'Ritu', lastName: 'Bhat', email: 'ritu@novatech.com', company: 'NovaTech', source: 'Events', status: 'Contacted', score: 48, temperature: 'Warm', assignedTo: 'Arjun Mehta', estimatedValue: 950000 },
-      { id: 5, firstName: 'Kiran', lastName: 'Joshi', email: 'kiran@orion.com', company: 'Orion Labs', source: 'Cold Call', status: 'Unqualified', score: 25, temperature: 'Cold', assignedTo: 'Sneha Iyer', estimatedValue: 0 },
-      { id: 9, firstName: 'Ravi', lastName: 'Kumar', email: 'ravi@innovate.com', company: 'Innovate Solutions', source: 'Events', status: 'Converted', score: 95, temperature: 'Hot', assignedTo: 'Vikram Patel', estimatedValue: 3500000 },
-    ];
-
-    let filtered = leads;
+    const where: Prisma.CrmLeadWhereInput = { isActive: true };
+    if (companyId) where.companyId = companyId;
     if (search) {
-      const q = search.toLowerCase();
-      filtered = filtered.filter(l => `${l.firstName} ${l.lastName}`.toLowerCase().includes(q) || l.company.toLowerCase().includes(q));
+      where.OR = [
+        { firstName: { contains: search, mode: 'insensitive' } },
+        { lastName: { contains: search, mode: 'insensitive' } },
+        { company: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+      ];
     }
-    if (status !== 'All') filtered = filtered.filter(l => l.status === status);
-    if (source !== 'All') filtered = filtered.filter(l => l.source === source);
-    if (temperature !== 'All') filtered = filtered.filter(l => l.temperature === temperature);
+    if (status !== 'All') where.status = status;
+    if (source !== 'All') where.source = { equals: source, mode: 'insensitive' };
+    if (temperature !== 'All') where.temperature = temperature;
 
-    const start = (page - 1) * limit;
-    const paged = filtered.slice(start, start + limit);
+    const statsWhere: Prisma.CrmLeadWhereInput = { isActive: true };
+    if (companyId) statsWhere.companyId = companyId;
 
+    const [rows, total, statRows] = await Promise.all([
+      db.crmLead.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: { assignedTo: { select: { firstName: true, lastName: true } } },
+      }),
+      db.crmLead.count({ where }),
+      db.crmLead.findMany({
+        where: statsWhere,
+        select: { status: true, score: true, temperature: true },
+      }),
+    ]);
+
+    const leads = rows.map(mapLead);
+
+    const statTotal = statRows.length;
+    const byStatus = (s: string) => statRows.filter((r) => r.status === s).length;
     const stats = {
-      total: leads.length,
-      new: leads.filter(l => l.status === 'New').length,
-      contacted: leads.filter(l => l.status === 'Contacted').length,
-      qualified: leads.filter(l => l.status === 'Qualified').length,
-      converted: leads.filter(l => l.status === 'Converted').length,
-      unqualified: leads.filter(l => l.status === 'Unqualified').length,
-      hot: leads.filter(l => l.temperature === 'Hot').length,
-      avgScore: leads.length ? Math.round(leads.reduce((s, l) => s + l.score, 0) / leads.length) : 0,
-      conversionRate: leads.length ? ((leads.filter(l => l.status === 'Converted').length / leads.length) * 100).toFixed(1) : '0',
+      total: statTotal,
+      new: byStatus('New'),
+      contacted: byStatus('Contacted'),
+      qualified: byStatus('Qualified'),
+      converted: byStatus('Converted'),
+      unqualified: byStatus('Unqualified'),
+      hot: statRows.filter((r) => r.temperature === 'Hot').length,
+      avgScore: statTotal ? Math.round(statRows.reduce((s, r) => s + (r.score || 0), 0) / statTotal) : 0,
+      conversionRate: statTotal ? ((byStatus('Converted') / statTotal) * 100).toFixed(1) : '0',
     };
 
-    return NextResponse.json({
-      leads: paged,
-      total: filtered.length,
+    return json({
+      leads,
+      total,
       page,
       limit,
-      totalPages: Math.ceil(filtered.length / limit),
+      totalPages: Math.ceil(total / limit),
       stats,
     });
   } catch (error) {
     console.error('CRM Leads GET error:', error);
-    return NextResponse.json({ error: 'Failed to fetch leads' }, { status: 500 });
+    return json({ error: 'Failed to fetch leads' }, 500);
   }
 }
 
 export async function POST(request: Request) {
+  const db = await getDb(request);
   try {
-    const body = await request.json();
-    const { firstName, lastName, email, phone, company, source, score, assignedTo } = body;
-
-    if (!firstName || !lastName || !email) {
-      return NextResponse.json({ error: 'First name, last name, and email are required' }, { status: 400 });
+    const user = await requireUser(request);
+    if (!user) return json({ error: 'Unauthorized' }, 401);
+    if (!WRITE_ROLES.includes(user.role)) {
+      return json({ error: 'You do not have permission to create CRM leads' }, 403);
     }
 
-    const parsedScore = parseInt(score) || 50;
-    const temperature = parsedScore >= 70 ? 'Hot' : parsedScore >= 40 ? 'Warm' : 'Cold';
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const { firstName, lastName, email, phone, company, title, source, status, score, estimatedValue, notes, assignedToId } = body as Record<string, unknown>;
 
-    const newLead = {
-      id: Date.now(),
-      firstName,
-      lastName,
-      email,
-      phone: phone || '',
-      company: company || '',
-      source: source || 'Website',
-      status: 'New',
-      score: parsedScore,
-      temperature,
-      assignedTo: assignedTo || 'Unassigned',
-      createdAt: new Date().toISOString().split('T')[0],
-    };
+    if (!firstName || !lastName || !email) {
+      return json({ error: 'First name, last name, and email are required' }, 400);
+    }
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return json({ error: 'A valid email is required' }, 400);
+    }
 
-    return NextResponse.json({ lead: newLead, message: 'Lead created successfully' }, { status: 201 });
+    const nScore = Number(score);
+    const parsedScore = Number.isFinite(nScore) ? Math.min(100, Math.max(0, Math.round(nScore))) : 50;
+    const nValue = Number(estimatedValue);
+    const parsedValue = Number.isFinite(nValue) ? Math.max(0, Math.round(nValue)) : 0;
+
+    // companyId: requester's own scope wins (non-admins/admin-with-switcher),
+    // otherwise honour an explicit body/query companyId (pages may pass one).
+    const companyFilter = await getCompanyFilter(request);
+    let resolvedCompanyId: string | undefined;
+    const scopedId = scopedCompanyId(companyFilter);
+    if (scopedId) {
+      resolvedCompanyId = scopedId;
+    } else if (typeof body.companyId === 'string' && body.companyId) {
+      resolvedCompanyId = body.companyId;
+    } else {
+      resolvedCompanyId = new URL(request.url).searchParams.get('companyId') || undefined;
+    }
+
+    const lead = await db.crmLead.create({
+      data: {
+        firstName: String(firstName).trim(),
+        lastName: String(lastName || '').trim(),
+        email: String(email).trim(),
+        phone: phone ? String(phone) : null,
+        company: company ? String(company) : null,
+        title: title ? String(title) : null,
+        source: source ? String(source) : 'Website',
+        status: status ? String(status) : 'New',
+        score: parsedScore,
+        temperature: temperatureForScore(parsedScore),
+        estimatedValue: parsedValue,
+        assignedToId: typeof assignedToId === 'string' && assignedToId ? assignedToId : null,
+        notes: notes ? String(notes) : null,
+        companyId: resolvedCompanyId,
+      },
+      include: { assignedTo: { select: { firstName: true, lastName: true } } },
+    });
+
+    return json({ lead: mapLead(lead), message: 'Lead created successfully' }, 201);
   } catch (error) {
     console.error('CRM Leads POST error:', error);
-    return NextResponse.json({ error: 'Failed to create lead' }, { status: 500 });
+    return json({ error: 'Failed to create lead' }, 500);
   }
 }

@@ -2,9 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
 import { randomBytes } from 'crypto';
 import { sendConfiguredEmail } from '@/lib/configured-email';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// GET /api/ai-interview/invitations — List invitations
+// GET /api/ai-interview/invitations — List invitations (HR only —
+// invitation rows carry candidate names, emails and one-time tokens)
 export async function GET(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { searchParams } = new URL(req.url);
@@ -39,6 +43,8 @@ export async function GET(req: NextRequest) {
 
 // POST /api/ai-interview/invitations — Create invitation(s), supports bulk
 export async function POST(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const body = await req.json();

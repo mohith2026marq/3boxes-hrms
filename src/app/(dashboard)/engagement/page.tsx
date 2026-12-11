@@ -15,72 +15,83 @@ import {
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { getAuthHeaders } from '@/lib/token-storage';
 import ModuleTips from '@/components/ModuleTips';
 import ModuleWorkflow from '@/components/ModuleWorkflow';
 
-/* ── Types ── */
-interface PulseSurvey {
+/* W2B-ACCOUNTS / Fix 3 — this page is now wired to the REAL engagement API.
+   Contracts (src/app/api/engagement/route.ts):
+     GET  /api/engagement                    → { surveys, total }
+          survey: { id, title, description, type, status, anonymous,
+                    targetAudience, questions (JSON string), startDate,
+                    endDate, createdAt, _count: { responses } }
+     GET  /api/engagement?type=recognitions  → { recognitions }
+          recognition: { id, type, title, message, points, category,
+                         createdAt, fromEmployee, toEmployee }
+     POST /api/engagement                    → create survey { title, questions }
+     POST /api/engagement { action: 'recognition', toId, message, category }
+     DELETE /api/engagement/[id]             → delete survey
+   The fabricated "AI Insights" sentiment (78 / "295 feedback entries" /
+   hardcoded themes) was removed — the API has no insights field, so the tab
+   honestly says "No insights yet". Response-rate / avg-score figures that the
+   backend does not compute were removed rather than invented. Wellness has
+   no backend at all and shows an empty state. */
+
+/* ── Types (API shapes) ── */
+interface Survey {
   id: string;
   title: string;
-  questions: SurveyQuestion[];
-  responseRate: number;
-  avgScore: number;
-  totalResponses: number;
-  status: 'draft' | 'active' | 'closed';
+  description: string | null;
+  type: string;
+  status: string;
+  anonymous: boolean;
+  targetAudience: string;
+  questions: string;
   createdAt: string;
-}
-
-interface SurveyQuestion {
-  id: string;
-  text: string;
-  avgRating: number;
+  _count: { responses: number };
 }
 
 interface Recognition {
   id: string;
-  fromEmployee: string;
-  toEmployee: string;
-  category: 'Teamwork' | 'Innovation' | 'Leadership' | 'Excellence';
+  type: string;
+  title: string;
   message: string;
-  likes: number;
+  points: number;
+  category: string;
   createdAt: string;
+  fromEmployee: { id: string; firstName: string; lastName: string } | null;
+  toEmployee: { id: string; firstName: string; lastName: string } | null;
 }
 
-interface WellnessProgram {
+interface EmployeeOption {
   id: string;
-  name: string;
-  type: 'Yoga' | 'Mental Health' | 'Fitness' | 'Nutrition';
-  participants: number;
-  maxCapacity: number;
-  schedule: string;
-  status: 'active' | 'upcoming' | 'completed';
+  firstName: string;
+  lastName: string;
 }
 
 /* ── Helpers ── */
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
-// getAuthHeaders is used for API integration when available
-
-function getCategoryBadge(category: string) {
-  const map: Record<string, string> = {
-    Teamwork: 'bg-green-50 text-green-700 thb-badge',
-    Innovation: 'bg-teal-50 text-teal-700 thb-badge',
-    Leadership: 'bg-amber-50 text-amber-700 thb-badge',
-    Excellence: 'bg-emerald-50 text-emerald-700 thb-badge',
-  };
-  return { className: map[category] || 'thb-badge thb-badge-info', label: category };
+function fullName(e: { firstName?: string | null; lastName?: string | null } | null | undefined): string {
+  if (!e) return 'Unknown';
+  return [e.firstName, e.lastName].filter(Boolean).join(' ') || 'Unknown';
 }
 
-function getWellnessTypeBadge(type: string) {
-  const map: Record<string, string> = {
-    Yoga: 'bg-teal-50 text-teal-700 thb-badge',
-    'Mental Health': 'bg-teal-50 text-teal-700 thb-badge',
-    Fitness: 'bg-orange-50 text-orange-700 thb-badge',
-    Nutrition: 'bg-green-50 text-green-700 thb-badge',
-  };
-  return { className: map[type] || 'thb-badge thb-badge-info', label: type };
+function formatDate(d: string) {
+  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+/* Survey questions arrive as a JSON string — parse defensively */
+function parseQuestions(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((q: unknown) => {
+      if (typeof q === 'string') return q;
+      if (q && typeof q === 'object' && 'text' in (q as Record<string, unknown>)) return String((q as Record<string, unknown>).text);
+      return String(q);
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function getSurveyStatusBadge(status: string) {
@@ -93,17 +104,27 @@ function getSurveyStatusBadge(status: string) {
   return { className: map[status] || 'thb-badge thb-badge-info', label: labels[status] || status };
 }
 
-/* ── Demo Data (removed — data comes from API only) ── */
+function getCategoryBadge(category: string) {
+  const map: Record<string, string> = {
+    general: 'thb-badge thb-badge-info',
+    performance: 'bg-green-50 text-green-700 thb-badge',
+    culture: 'bg-teal-50 text-teal-700 thb-badge',
+    leadership: 'bg-amber-50 text-amber-700 thb-badge',
+  };
+  const labels: Record<string, string> = {
+    general: 'General', performance: 'Performance', culture: 'Culture', leadership: 'Leadership',
+  };
+  return { className: map[category] || 'thb-badge thb-badge-info', label: labels[category] || category };
+}
 
 const initialSurveyForm = {
   title: '',
   questionText: '',
-  status: 'draft' as 'draft' | 'active' | 'closed',
 };
 
 const initialRecognitionForm = {
-  toEmployee: '',
-  category: 'Teamwork' as 'Teamwork' | 'Innovation' | 'Leadership' | 'Excellence',
+  toId: '',
+  category: 'general',
   message: '',
 };
 
@@ -132,10 +153,11 @@ export default function EngagementPage() {
   const { user } = useAuthStore();
   const isAdmin = ['super_admin', 'tenant_admin', 'ceo', 'admin'].includes(user?.role || '');
 
-  const [surveys, setSurveys] = useState<PulseSurvey[]>([]);
+  const [surveys, setSurveys] = useState<Survey[]>([]);
   const [recognitions, setRecognitions] = useState<Recognition[]>([]);
-  const [wellness] = useState<WellnessProgram[]>([]);
+  const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'surveys' | 'recognition' | 'wellness' | 'ai'>('surveys');
 
@@ -145,84 +167,135 @@ export default function EngagementPage() {
 
   const [showRecognitionForm, setShowRecognitionForm] = useState(false);
   const [recognitionForm, setRecognitionForm] = useState(initialRecognitionForm);
+  const [postingRecognition, setPostingRecognition] = useState(false);
 
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
-
-  /* Fetch */
+  /* Fetch real surveys + recognitions */
   const fetchData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      setLoading(true);
-      const res = await fetch('/api/employees?limit=1', { headers: getAuthHeaders() });
-      if (!res.ok) { /* use demo data */ }
-    } catch { /* use demo data */ } finally { setLoading(false); }
+      const [surveyRes, recRes] = await Promise.all([
+        fetch('/api/engagement', { headers: getAuthHeaders() }),
+        fetch('/api/engagement?type=recognitions', { headers: getAuthHeaders() }),
+      ]);
+      const surveyData = await surveyRes.json().catch(() => ({}));
+      const recData = await recRes.json().catch(() => ({}));
+      if (!surveyRes.ok) throw new Error(surveyData.error || 'Failed to load surveys');
+      if (!recRes.ok) throw new Error(recData.error || 'Failed to load recognitions');
+      setSurveys(surveyData.surveys || []);
+      setRecognitions(recData.recognitions || []);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Failed to load engagement data';
+      setLoadError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  useEffect(() => { queueMicrotask(() => fetchData()); }, [fetchData]);
+  useEffect(() => { queueMicrotask(() => { fetchData(); }); }, [fetchData]);
 
-  /* Stats */
-  const avgResponseRate = Math.round(surveys.reduce((a, s) => a + s.responseRate, 0) / surveys.length);
-  const avgEngagement = (surveys.reduce((a, s) => a + s.avgScore, 0) / surveys.length).toFixed(1);
+  /* Real employee picker for the recognition form */
+  useEffect(() => {
+    queueMicrotask(async () => {
+      try {
+        const res = await fetch('/api/employees?limit=200', { headers: getAuthHeaders() });
+        if (res.ok) {
+          const data = await res.json();
+          setEmployees((data.employees || []).map((e: EmployeeOption) => ({ id: e.id, firstName: e.firstName, lastName: e.lastName })));
+        }
+      } catch { /* picker stays empty */ }
+    });
+  }, []);
+
+  /* Stats — all real counts from the API */
+  const totalSurveys = surveys.length;
+  const totalResponses = surveys.reduce((a, s) => a + (s._count?.responses || 0), 0);
   const totalRecognition = recognitions.length;
-  const activePrograms = wellness.filter(w => w.status === 'active').length;
 
-  /* Leaderboard */
-  const leaderboard = recognitions.reduce<Record<string, { name: string; count: number; likes: number }>>((acc, r) => {
-    if (!acc[r.toEmployee]) acc[r.toEmployee] = { name: r.toEmployee, count: 0, likes: 0 };
-    acc[r.toEmployee].count++;
-    acc[r.toEmployee].likes += r.likes;
+  /* Leaderboard — computed from real recognition records */
+  const leaderboard = recognitions.reduce<Record<string, { name: string; count: number; points: number }>>((acc, r) => {
+    const name = fullName(r.toEmployee);
+    if (!acc[name]) acc[name] = { name, count: 0, points: 0 };
+    acc[name].count++;
+    acc[name].points += r.points || 0;
     return acc;
   }, {});
   const sortedLeaderboard = Object.values(leaderboard).sort((a, b) => b.count - a.count);
 
   /* Filtered surveys */
   const filteredSurveys = surveys.filter(s => !search || s.title.toLowerCase().includes(search.toLowerCase()));
-  const filteredRecognitions = recognitions.filter(r => !search || r.toEmployee.toLowerCase().includes(search.toLowerCase()) || r.message.toLowerCase().includes(search.toLowerCase()));
+  const filteredRecognitions = recognitions.filter(r => {
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return fullName(r.toEmployee).toLowerCase().includes(q) || r.message.toLowerCase().includes(q);
+  });
 
-  /* Form handlers */
-  const handleAddSurvey = () => {
+  /* Form handlers — real API calls */
+  const handleAddSurvey = async () => {
     if (!surveyForm.title) { toast.error('Survey title is required'); return; }
     try {
       setSubmitting(true);
-      const newSurvey: PulseSurvey = {
-        id: Date.now().toString(), title: surveyForm.title,
-        questions: surveyForm.questionText ? [{ id: Date.now().toString(), text: surveyForm.questionText, avgRating: 0 }] : [],
-        responseRate: 0, avgScore: 0, totalResponses: 0, status: surveyForm.status, createdAt: new Date().toISOString().split('T')[0],
-      };
-      setSurveys(prev => [newSurvey, ...prev]);
-      toast.success('Survey created successfully');
+      const res = await fetch('/api/engagement', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          title: surveyForm.title,
+          questions: surveyForm.questionText ? [surveyForm.questionText] : [],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to create survey');
+      toast.success('Survey created as draft');
       setShowSurveyForm(false);
       setSurveyForm(initialSurveyForm);
-    } catch { toast.error('Failed to create survey'); } finally { setSubmitting(false); }
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to create survey');
+    } finally { setSubmitting(false); }
   };
 
-  const handleAddRecognition = () => {
-    if (!recognitionForm.toEmployee || !recognitionForm.message) { toast.error('Please fill in all fields'); return; }
-    const newRec: Recognition = {
-      id: Date.now().toString(), fromEmployee: user?.name || 'You', toEmployee: recognitionForm.toEmployee,
-      category: recognitionForm.category, message: recognitionForm.message, likes: 0, createdAt: new Date().toISOString().split('T')[0],
-    };
-    setRecognitions(prev => [newRec, ...prev]);
-    toast.success('Recognition posted!');
-    setShowRecognitionForm(false);
-    setRecognitionForm(initialRecognitionForm);
+  const handleAddRecognition = async () => {
+    if (!recognitionForm.toId || !recognitionForm.message) { toast.error('Please pick an employee and write a message'); return; }
+    try {
+      setPostingRecognition(true);
+      const res = await fetch('/api/engagement', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: 'recognition',
+          toId: recognitionForm.toId,
+          type: 'kudos',
+          message: recognitionForm.message,
+          category: recognitionForm.category,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to post recognition');
+      toast.success('Recognition posted!');
+      setShowRecognitionForm(false);
+      setRecognitionForm(initialRecognitionForm);
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to post recognition');
+    } finally { setPostingRecognition(false); }
   };
 
-  const handleLike = (id: string) => {
-    setLikedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) { next.delete(id); setRecognitions(r => r.map(x => x.id === id ? { ...x, likes: x.likes - 1 } : x)); }
-      else { next.add(id); setRecognitions(r => r.map(x => x.id === id ? { ...x, likes: x.likes + 1 } : x)); }
-      return next;
-    });
-  };
-
-  const handleDeleteSurvey = (id: string) => {
-    setSurveys(prev => prev.filter(s => s.id !== id));
-    toast.success('Survey deleted');
-    setDeleteConfirmId(null); setDeleting(false);
+  const handleDeleteSurvey = async (id: string) => {
+    try {
+      setDeleting(true);
+      const res = await fetch(`/api/engagement/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to delete survey');
+      toast.success('Survey deleted');
+      setDeleteConfirmId(null);
+      fetchData();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to delete survey');
+    } finally { setDeleting(false); }
   };
 
   const tabs = [
@@ -249,14 +322,14 @@ export default function EngagementPage() {
       <ModuleTips moduleKey="engagement" title="Engagement Tips" tips={engagementTips} userRole={user?.role} />
       <ModuleWorkflow moduleKey="engagement" title="How to Build Employee Engagement" subtitle="Follow this workflow to improve and sustain engagement" steps={engagementWorkflowSteps} accentColor="violet" userRole={user?.role} />
 
-      {/* Stats Cards */}
+      {/* Stats Cards — real counts */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="thb-card p-4">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-green-50"><FiActivity className="w-4 h-4 text-green-600" /></div>
             <div>
-              <p className="text-xs font-medium text-thb-text-secondary">Survey Response Rate</p>
-              <p className="text-xl font-bold text-thb-text-primary">{avgResponseRate}%</p>
+              <p className="text-xs font-medium text-thb-text-secondary">Pulse Surveys</p>
+              <p className="text-xl font-bold text-thb-text-primary">{totalSurveys}</p>
             </div>
           </div>
         </div>
@@ -264,8 +337,8 @@ export default function EngagementPage() {
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-emerald-50"><FiStar className="w-4 h-4 text-emerald-600" /></div>
             <div>
-              <p className="text-xs font-medium text-thb-text-secondary">Avg Engagement Score</p>
-              <p className="text-xl font-bold text-emerald-600">{avgEngagement}/5</p>
+              <p className="text-xs font-medium text-thb-text-secondary">Survey Responses</p>
+              <p className="text-xl font-bold text-thb-text-primary">{totalResponses}</p>
             </div>
           </div>
         </div>
@@ -283,7 +356,7 @@ export default function EngagementPage() {
             <div className="p-2 rounded-lg bg-rose-50"><FiHeart className="w-4 h-4 text-rose-600" /></div>
             <div>
               <p className="text-xs font-medium text-thb-text-secondary">Active Programs</p>
-              <p className="text-xl font-bold text-thb-text-primary">{activePrograms}</p>
+              <p className="text-xl font-bold text-thb-text-primary">0</p>
             </div>
           </div>
         </div>
@@ -305,6 +378,18 @@ export default function EngagementPage() {
           <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..." className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400" />
         </div>
       </div>
+
+      {/* Load error */}
+      {loadError && !loading && (
+        <div className="thb-card p-6 text-center">
+          <FiActivity className="w-10 h-10 text-red-400 mx-auto mb-3" />
+          <p className="text-thb-text-secondary font-medium">Couldn&apos;t load engagement data</p>
+          <p className="text-sm text-thb-text-muted mt-1">{loadError}</p>
+          <button onClick={() => fetchData()} className="mt-3 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-rose-500 text-white hover:bg-rose-600">
+            Try again
+          </button>
+        </div>
+      )}
 
       {/* Surveys Tab */}
       {activeTab === 'surveys' && (
@@ -334,11 +419,8 @@ export default function EngagementPage() {
                     <label className="block text-xs font-medium text-thb-text-secondary mb-1">Initial Question</label>
                     <input type="text" value={surveyForm.questionText} onChange={e => setSurveyForm(p => ({ ...p, questionText: e.target.value }))} placeholder="e.g., How satisfied are you?" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400" />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-thb-text-secondary mb-1">Status</label>
-                    <select value={surveyForm.status} onChange={e => setSurveyForm(p => ({ ...p, status: e.target.value as 'draft' | 'active' | 'closed' }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400">
-                      <option value="draft">Draft</option><option value="active">Active</option><option value="closed">Closed</option>
-                    </select>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-thb-text-muted">New surveys are created as drafts — activate them from the survey record once you are ready to collect responses.</p>
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-thb-border">
@@ -349,14 +431,27 @@ export default function EngagementPage() {
             </div>
           )}
 
-          {filteredSurveys.map(s => {
+          {loading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 2 }).map((_, i) => <div key={i} className="thb-card p-4 animate-pulse"><div className="h-4 bg-slate-200 rounded w-1/3 mb-3" /><div className="h-3 bg-slate-200 rounded w-2/3" /></div>)}
+            </div>
+          ) : filteredSurveys.length === 0 ? (
+            <div className="thb-card p-6 text-center">
+              <FiActivity className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+              <p className="text-thb-text-secondary font-medium">No surveys yet</p>
+              <p className="text-sm text-thb-text-muted mt-1">
+                {isAdmin ? 'Create a pulse survey to start collecting responses' : 'No pulse surveys have been created yet'}
+              </p>
+            </div>
+          ) : filteredSurveys.map(s => {
             const statusBadge = getSurveyStatusBadge(s.status);
+            const questions = parseQuestions(s.questions);
             return (
               <div key={s.id} className="thb-card p-4">
                 <div className="flex items-start justify-between mb-3">
                   <div>
                     <p className="text-sm font-semibold text-thb-text-primary">{s.title}</p>
-                    <p className="text-xs text-thb-text-muted mt-0.5">Created {s.createdAt} &middot; {s.totalResponses} responses</p>
+                    <p className="text-xs text-thb-text-muted mt-0.5">Created {formatDate(s.createdAt)} &middot; {s._count?.responses || 0} response{(s._count?.responses || 0) === 1 ? '' : 's'}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className={statusBadge.className}>{statusBadge.label}</span>
@@ -369,27 +464,22 @@ export default function EngagementPage() {
                   <div className="mb-3 p-3 bg-red-50 rounded-lg flex items-center justify-between">
                     <span className="text-sm text-red-700">Delete this survey?</span>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => handleDeleteSurvey(s.id)} className="px-3 py-1.5 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 transition-colors">Confirm</button>
+                      <button onClick={() => handleDeleteSurvey(s.id)} disabled={deleting} className="px-3 py-1.5 bg-red-500 text-white text-xs font-medium rounded-lg hover:bg-red-600 transition-colors">{deleting ? 'Deleting...' : 'Confirm'}</button>
                       <button onClick={() => setDeleteConfirmId(null)} className="px-3 py-1.5 border border-thb-border text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors">Cancel</button>
                     </div>
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-4 mb-3">
-                  <div><p className="text-xs text-thb-text-muted">Response Rate</p><p className="text-lg font-bold text-thb-text-primary">{s.responseRate}%</p></div>
-                  <div><p className="text-xs text-thb-text-muted">Avg Score</p><p className="text-lg font-bold text-emerald-600">{s.avgScore.toFixed(1)}/5</p></div>
-                  <div><p className="text-xs text-thb-text-muted">Questions</p><p className="text-lg font-bold text-thb-text-primary">{s.questions.length}</p></div>
+                  <div><p className="text-xs text-thb-text-muted">Responses</p><p className="text-lg font-bold text-thb-text-primary">{s._count?.responses || 0}</p></div>
+                  <div><p className="text-xs text-thb-text-muted">Questions</p><p className="text-lg font-bold text-thb-text-primary">{questions.length}</p></div>
+                  <div><p className="text-xs text-thb-text-muted">Type</p><p className="text-lg font-bold text-thb-text-primary capitalize">{s.type || 'pulse'}</p></div>
                 </div>
-                {s.questions.length > 0 && (
+                {questions.length > 0 && (
                   <div className="space-y-2 border-t border-thb-border pt-3">
-                    {s.questions.map(q => (
-                      <div key={q.id} className="flex items-center justify-between">
-                        <p className="text-xs text-thb-text-secondary">{q.text}</p>
-                        <div className="flex items-center gap-1">
-                          {[1, 2, 3, 4, 5].map(star => (
-                            <FiStar key={star} className={`w-3 h-3 ${star <= Math.round(q.avgRating) ? 'text-amber-400 fill-amber-400' : 'text-slate-300'}`} />
-                          ))}
-                          <span className="text-xs text-thb-text-muted ml-1">{q.avgRating > 0 ? q.avgRating.toFixed(1) : 'N/A'}</span>
-                        </div>
+                    {questions.map((q, idx) => (
+                      <div key={idx} className="flex items-center justify-between">
+                        <p className="text-xs text-thb-text-secondary">{q}</p>
+                        <span className="text-xs text-thb-text-muted ml-2">No scores yet</span>
                       </div>
                     ))}
                   </div>
@@ -420,12 +510,16 @@ export default function EngagementPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-thb-text-secondary mb-1">To Employee <span className="text-red-500 font-bold">*</span></label>
-                    <input type="text" value={recognitionForm.toEmployee} onChange={e => setRecognitionForm(p => ({ ...p, toEmployee: e.target.value }))} placeholder="Employee name" className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400" />
+                    <select value={recognitionForm.toId} onChange={e => setRecognitionForm(p => ({ ...p, toId: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400 bg-white">
+                      <option value="">Select employee...</option>
+                      {employees.map(e => <option key={e.id} value={e.id}>{fullName(e)}</option>)}
+                    </select>
+                    {employees.length === 0 && <p className="text-xs text-thb-text-muted mt-1">No employees available to recognize yet.</p>}
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-thb-text-secondary mb-1">Category</label>
-                    <select value={recognitionForm.category} onChange={e => setRecognitionForm(p => ({ ...p, category: e.target.value as 'Teamwork' | 'Innovation' | 'Leadership' | 'Excellence' }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400">
-                      <option value="Teamwork">Teamwork</option><option value="Innovation">Innovation</option><option value="Leadership">Leadership</option><option value="Excellence">Excellence</option>
+                    <select value={recognitionForm.category} onChange={e => setRecognitionForm(p => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400 bg-white">
+                      <option value="general">General</option><option value="performance">Performance</option><option value="culture">Culture</option><option value="leadership">Leadership</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">
@@ -435,51 +529,74 @@ export default function EngagementPage() {
                 </div>
                 <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-thb-border">
                   <button onClick={() => { setShowRecognitionForm(false); setRecognitionForm(initialRecognitionForm); }} className="px-4 py-2.5 rounded-lg border border-thb-border text-sm font-medium text-thb-text-secondary hover:bg-slate-50 transition-colors">Cancel</button>
-                  <button onClick={handleAddRecognition} className="px-6 py-2.5 rounded-lg bg-amber-500 text-white text-sm font-medium hover:bg-amber-600 shadow-sm shadow-amber-500/25 transition-colors">Post Recognition</button>
+                  <button onClick={handleAddRecognition} disabled={postingRecognition} className="px-6 py-2.5 rounded-lg bg-amber-500 text-white text-sm font-medium hover:bg-amber-600 shadow-sm shadow-amber-500/25 transition-colors">{postingRecognition ? 'Posting...' : 'Post Recognition'}</button>
                 </div>
               </div>
             </div>
           )}
 
           {/* Leaderboard */}
-          <div className="thb-card p-4">
-            <h4 className="text-xs font-semibold text-thb-text-secondary uppercase tracking-wider mb-3 flex items-center gap-2"><FiAward className="w-4 h-4 text-amber-500" />Recognition Leaderboard</h4>
-            <div className="space-y-2">
-              {sortedLeaderboard.map((entry, i) => (
-                <div key={entry.name} className="flex items-center justify-between py-2 px-3 rounded-lg bg-slate-50">
-                  <div className="flex items-center gap-3">
-                    <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${i === 0 ? 'bg-amber-100 text-amber-700' : i === 1 ? 'bg-slate-200 text-slate-600' : i === 2 ? 'bg-orange-100 text-orange-700' : 'bg-slate-100 text-thb-text-muted'}`}>{i + 1}</span>
-                    <span className="text-sm font-medium text-thb-text-primary">{entry.name}</span>
+          {sortedLeaderboard.length > 0 && (
+            <div className="thb-card p-4">
+              <h4 className="text-xs font-semibold text-thb-text-secondary uppercase tracking-wider mb-3 flex items-center gap-2"><FiAward className="w-4 h-4 text-amber-500" />Recognition Leaderboard</h4>
+              <div className="space-y-2">
+                {sortedLeaderboard.map((entry, i) => (
+                  <div key={entry.name} className="flex items-center justify-between py-2 px-3 rounded-lg bg-slate-50">
+                    <div className="flex items-center gap-3">
+                      <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${i === 0 ? 'bg-amber-100 text-amber-700' : i === 1 ? 'bg-slate-200 text-slate-600' : i === 2 ? 'bg-orange-100 text-orange-700' : 'bg-slate-100 text-thb-text-muted'}`}>{i + 1}</span>
+                      <span className="text-sm font-medium text-thb-text-primary">{entry.name}</span>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs text-thb-text-muted">
+                      <span>{entry.count} recognition{entry.count > 1 ? 's' : ''}</span>
+                      <span className="flex items-center gap-1"><FiStar className="w-3 h-3" />{entry.points} pts</span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-4 text-xs text-thb-text-muted">
-                    <span>{entry.count} recognition{entry.count > 1 ? 's' : ''}</span>
-                    <span className="flex items-center gap-1"><FiThumbsUp className="w-3 h-3" />{entry.likes}</span>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Feed */}
-          {filteredRecognitions.map(r => {
+          {loading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 2 }).map((_, i) => <div key={i} className="thb-card p-4 animate-pulse"><div className="h-4 bg-slate-200 rounded w-1/3 mb-3" /><div className="h-3 bg-slate-200 rounded w-2/3" /></div>)}
+            </div>
+          ) : filteredRecognitions.length === 0 ? (
+            <div className="thb-card p-6 text-center">
+              <FiAward className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+              <p className="text-thb-text-secondary font-medium">No recognition posts yet</p>
+              <p className="text-sm text-thb-text-muted mt-1">Give kudos to a teammate to start the feed</p>
+            </div>
+          ) : filteredRecognitions.map(r => {
             const catBadge = getCategoryBadge(r.category);
             return (
               <div key={r.id} className="thb-card p-4">
                 <div className="flex items-start justify-between">
                   <div>
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-sm font-semibold text-thb-text-primary">{r.fromEmployee}</span>
+                      <span className="text-sm font-semibold text-thb-text-primary">{fullName(r.fromEmployee)}</span>
                       <span className="text-xs text-thb-text-muted">recognized</span>
-                      <span className="text-sm font-semibold text-thb-text-primary">{r.toEmployee}</span>
+                      <span className="text-sm font-semibold text-thb-text-primary">{fullName(r.toEmployee)}</span>
                     </div>
                     <span className={catBadge.className}>{catBadge.label}</span>
                   </div>
-                  <span className="text-xs text-thb-text-muted">{r.createdAt}</span>
+                  <span className="text-xs text-thb-text-muted">{formatDate(r.createdAt)}</span>
                 </div>
+                {r.title && <p className="text-sm font-medium text-thb-text-primary mt-2">{r.title}</p>}
                 <p className="text-sm text-thb-text-secondary mt-2">{r.message}</p>
-                <button onClick={() => handleLike(r.id)} className={`mt-3 flex items-center gap-1.5 text-xs font-medium transition-colors ${likedIds.has(r.id) ? 'text-rose-500' : 'text-thb-text-muted hover:text-rose-500'}`}>
-                  <FiThumbsUp className="w-3.5 h-3.5" />{r.likes} {likedIds.has(r.id) ? 'Liked' : 'Like'}
-                </button>
+                <div className="mt-3 flex items-center gap-4">
+                  <span
+                    className="flex items-center gap-1.5 text-xs font-medium text-thb-text-muted"
+                    title="Reactions are not supported by the recognition backend yet"
+                  >
+                    <FiThumbsUp className="w-3.5 h-3.5" />Reactions coming later
+                  </span>
+                  {r.points > 0 && (
+                    <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600">
+                      <FiStar className="w-3.5 h-3.5" />{r.points} pts
+                    </span>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -490,34 +607,12 @@ export default function EngagementPage() {
       {activeTab === 'wellness' && (
         <div className="space-y-4">
           <h3 className="text-sm font-semibold text-thb-text-secondary">Wellness Programs</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {wellness.map(w => {
-              const typeBadge = getWellnessTypeBadge(w.type);
-              const pct = w.maxCapacity > 0 ? Math.round((w.participants / w.maxCapacity) * 100) : 0;
-              return (
-                <div key={w.id} className="thb-card p-4">
-                  <div className="flex items-start justify-between mb-3">
-                    <div>
-                      <p className="text-sm font-semibold text-thb-text-primary">{w.name}</p>
-                      <p className="text-xs text-thb-text-muted mt-0.5">{w.schedule}</p>
-                    </div>
-                    <span className={typeBadge.className}>{w.type}</span>
-                  </div>
-                  <div className="mb-2">
-                    <div className="flex items-center justify-between text-xs text-thb-text-secondary mb-1">
-                      <span>Participation</span>
-                      <span>{w.participants}/{w.maxCapacity} ({pct}%)</span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                  <span className={`thb-badge ${w.status === 'active' ? 'thb-badge-success' : w.status === 'upcoming' ? 'thb-badge-warning' : 'bg-slate-100 text-slate-600 thb-badge'}`}>
-                    {w.status.charAt(0).toUpperCase() + w.status.slice(1)}
-                  </span>
-                </div>
-              );
-            })}
+          <div className="thb-card p-6 text-center">
+            <FiHeart className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+            <p className="text-thb-text-secondary font-medium">No wellness programs yet</p>
+            <p className="text-sm text-thb-text-muted mt-1">
+              No wellness backend is configured yet — programs cannot be created or tracked here.
+            </p>
           </div>
         </div>
       )}
@@ -526,60 +621,12 @@ export default function EngagementPage() {
       {activeTab === 'ai' && (
         <div className="space-y-4">
           <h3 className="text-sm font-semibold text-thb-text-secondary flex items-center gap-2"><FiZap className="w-4 h-4 text-amber-500" />AI Sentiment Analysis</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="thb-card p-6">
-              <p className="text-xs font-medium text-thb-text-secondary mb-2">Overall Sentiment Score</p>
-              <div className="flex items-center gap-3">
-                <div className="w-16 h-16 rounded-full border-4 border-emerald-400 flex items-center justify-center">
-                  <span className="text-lg font-bold text-emerald-600">78</span>
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-emerald-600">Positive</p>
-                  <p className="text-xs text-thb-text-muted">Based on 295 feedback entries</p>
-                </div>
-              </div>
-            </div>
-            <div className="thb-card p-6">
-              <p className="text-xs font-medium text-thb-text-secondary mb-2">Sentiment Trend</p>
-              <div className="flex items-end gap-1 h-20">
-                {[65, 70, 68, 72, 75, 78].map((v, i) => (
-                  <div key={i} className="flex-1 bg-emerald-200 rounded-t" style={{ height: `${v}%` }} title={`${v}%`} />
-                ))}
-              </div>
-              <div className="flex justify-between text-[10px] text-thb-text-muted mt-1">
-                <span>Oct</span><span>Nov</span><span>Dec</span><span>Jan</span><span>Feb</span><span>Mar</span>
-              </div>
-            </div>
-          </div>
-          <div className="thb-card p-6">
-            <p className="text-xs font-medium text-thb-text-secondary mb-3">Key Themes Extracted</p>
-            <div className="flex flex-wrap gap-2">
-              {['Career Growth', 'Work-Life Balance', 'Team Collaboration', 'Management Support', 'Learning Opportunities', 'Compensation', 'Remote Work', 'Culture'].map(theme => (
-                <span key={theme} className="thb-badge thb-badge-primary">{theme}</span>
-              ))}
-            </div>
-          </div>
-          <div className="thb-card p-6">
-            <p className="text-xs font-medium text-thb-text-secondary mb-3">Top Positive Signals</p>
-            <div className="space-y-2">
-              {['Strong team collaboration mentioned by 42% of respondents', 'Flexible work arrangements highly valued', 'Manager support rated 4.1/5 average'].map((signal, i) => (
-                <div key={i} className="flex items-start gap-2 p-2 bg-emerald-50 rounded-lg">
-                  <FiThumbsUp className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                  <p className="text-sm text-thb-text-secondary">{signal}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="thb-card p-6">
-            <p className="text-xs font-medium text-thb-text-secondary mb-3">Areas of Concern</p>
-            <div className="space-y-2">
-              {['Workload balance flagged by 28% of team leads', 'Career path clarity needs improvement (3.2/5)', 'Cross-team communication can be improved'].map((concern, i) => (
-                <div key={i} className="flex items-start gap-2 p-2 bg-amber-50 rounded-lg">
-                  <FiActivity className="w-4 h-4 text-amber-500 mt-0.5 flex-shrink-0" />
-                  <p className="text-sm text-thb-text-secondary">{concern}</p>
-                </div>
-              ))}
-            </div>
+          <div className="thb-card p-6 text-center">
+            <FiZap className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+            <p className="text-thb-text-secondary font-medium">No insights yet</p>
+            <p className="text-sm text-thb-text-muted mt-1">
+              The engagement API does not return sentiment insights yet — nothing is shown rather than guessed.
+            </p>
           </div>
         </div>
       )}

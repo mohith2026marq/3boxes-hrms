@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// GET /api/ai-interview/sets/[id] — Get single set with questions
+// GET /api/ai-interview/sets/[id] — Get single set with questions (HR only)
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { id } = await params;
@@ -29,6 +32,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
 // PUT /api/ai-interview/sets/[id] — Update set
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { id } = await params;
@@ -63,6 +68,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
 // DELETE /api/ai-interview/sets/[id] — Archive set
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { id } = await params;

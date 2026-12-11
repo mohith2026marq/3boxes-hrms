@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// GET /api/ai-interview — List interviews
+// GET /api/ai-interview — List interviews (HR only)
 export async function GET(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const { searchParams } = new URL(req.url);
@@ -47,8 +50,10 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/ai-interview — Schedule a new interview
+// POST /api/ai-interview — Schedule a new interview (HR only)
 export async function POST(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const body = await req.json();
@@ -97,8 +102,10 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PUT /api/ai-interview — Update interview
+// PUT /api/ai-interview — Update interview (HR only)
 export async function PUT(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const body = await req.json();

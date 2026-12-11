@@ -1,14 +1,28 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   FiFileText, FiPlus, FiDownload, FiSearch, FiEye, FiEdit2,
-  FiSend, FiTrash2, FiX, FiCheck,
-  FiDollarSign, FiClock, FiAlertCircle, FiFilter, FiCopy,
-  FiArrowLeft, FiPrinter, FiMoreVertical, FiChevronRight,
+  FiSend, FiTrash2, FiX, FiCheck, FiChevronLeft, FiChevronRight,
+  FiClock, FiAlertCircle, FiFilter, FiCopy, FiMoreVertical, FiDollarSign,
 } from 'react-icons/fi';
+import toast from 'react-hot-toast';
 import { formatCurrency } from '@/lib/currency';
 import { sanitizeSearch } from '@/lib/validators';
+import { getAuthHeaders } from '@/lib/token-storage';
+
+/* W2B-ACCOUNTS / Fix 2 — the invoice list is now wired to the REAL invoice
+   engine (/api/invoices). Response contract (src/app/api/invoices/route.ts):
+     GET  /api/invoices?page&limit&status&search&clientId&dateFrom&dateTo
+          → { invoices: InvoiceRow[], pagination: { page, limit, total, totalPages } }
+     POST /api/invoices            → creates a draft invoice (companyId required)
+     PATCH /api/invoices/[id]      → status transitions (send / mark paid / cancel)
+     DELETE /api/invoices/[id]     → draft invoices only
+     POST /api/invoices/[id]/line-items → manual line items (draft only)
+   Rows navigate to the real detail page /invoices/[id]. The mock arrays and
+   the inline fake detail view were removed; counts come from real per-status
+   totals; money totals shown are clearly scoped to the current page. */
 
 /* ── Helpers ── */
 function formatDate(d: string | null | undefined) {
@@ -31,56 +45,38 @@ function getStatusBadge(status: string) {
 }
 
 function formatStatus(status: string) {
-  return status.charAt(0).toUpperCase() + status.slice(1);
+  return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, ' ');
 }
 
-/* ── Types ── */
-interface InvoiceItem {
-  id: string;
-  description: string;
-  quantity: number;
-  rate: number;
-  amount: number;
-}
-
-interface PaymentRecord {
-  id: string;
-  date: string;
-  amount: number;
-  method: string;
-  reference: string;
-}
-
-interface SampleInvoice {
+/* ── Types (API contract) ── */
+interface InvoiceRow {
   id: string;
   invoiceNumber: string;
-  clientName: string;
-  clientEmail: string;
-  clientAvatar: string;
-  projectName: string;
   status: string;
   currency: string;
-  subtotal: number;
   taxRate: number;
-  taxAmount: number;
-  discountAmount: number;
   totalAmount: number;
-  issueDate: string;
-  dueDate: string;
-  items: InvoiceItem[];
-  notes: string;
-  payments: PaymentRecord[];
+  issueDate: string | null;
+  dueDate: string | null;
+  client: { id: string; name: string } | null;
+  project: { id: string; name: string } | null;
+  company: { id: string; name: string } | null;
+  _count: { lineItems: number };
 }
 
-/* ── Sample Data removed — data comes from API only ── */
-const sampleInvoices: SampleInvoice[] = [];
+interface Pagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
 
 const STATUS_TABS = [
-  { key: '', label: 'All', count: 24 },
-  { key: 'draft', label: 'Draft', count: 3 },
-  { key: 'sent', label: 'Sent', count: 6 },
-  { key: 'paid', label: 'Paid', count: 10 },
-  { key: 'overdue', label: 'Overdue', count: 3 },
+  { key: '', label: 'All' },
+  { key: 'draft', label: 'Draft' },
+  { key: 'sent', label: 'Sent' },
+  { key: 'paid', label: 'Paid' },
+  { key: 'overdue', label: 'Overdue' },
 ];
 
 const AVATAR_COLORS: Record<string, string> = {
@@ -92,81 +88,123 @@ const AVATAR_COLORS: Record<string, string> = {
   RM: 'bg-orange-100 text-orange-700',
   DS: 'bg-cyan-100 text-cyan-700',
   EL: 'bg-rose-100 text-rose-700',
-  GE: 'bg-green-100 text-green-700',
-  FS: 'bg-emerald-100 text-emerald-700',
-  LT: 'bg-teal-100 text-teal-700',
-  CN: 'bg-teal-100 text-teal-700',
 };
 
-const CLIENT_NAMES = [...new Set(sampleInvoices.map(i => i.clientName))];
+function initialsOf(name: string | null | undefined): string {
+  if (!name) return '—';
+  return name.split(' ').filter(Boolean).map(w => w[0]).join('').substring(0, 2).toUpperCase();
+}
 
 /* ── Component ── */
 export default function InvoicesPage() {
-  // State
-  const [invoices, setInvoices] = useState<SampleInvoice[]>(sampleInvoices);
+  const router = useRouter();
+
+  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
+  const [pagination, setPagination] = useState<Pagination>({ page: 1, limit: 20, total: 0, totalPages: 0 });
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [clientFilter, setClientFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+
+  const [tabCounts, setTabCounts] = useState<Record<string, number>>({});
+  const [clientOptions, setClientOptions] = useState<{ id: string; name: string }[]>([]);
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [selectedInvoice, setSelectedInvoice] = useState<SampleInvoice | null>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const [sendingAction, setSendingAction] = useState(false);
 
-  // Create invoice form
-  const [createForm, setCreateForm] = useState({
-    clientName: '',
-    projectName: '',
-    currency: 'USD',
-    issueDate: new Date().toISOString().split('T')[0],
-    dueDate: '',
-    taxRate: 10,
-    notes: '',
-  });
-  const [createItems, setCreateItems] = useState([
-    { description: '', quantity: 1, rate: 0 },
-  ]);
+  /* Debounce the search box so we hit the API params, not every keystroke */
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 350);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
-  // Filtered invoices
-  const filteredInvoices = useMemo(() => {
-    return invoices.filter(inv => {
-      if (statusFilter && inv.status !== statusFilter) return false;
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase();
-        if (!inv.invoiceNumber.toLowerCase().includes(q) &&
-            !inv.clientName.toLowerCase().includes(q) &&
-            !inv.projectName.toLowerCase().includes(q)) return false;
-      }
-      if (clientFilter && inv.clientName !== clientFilter) return false;
-      if (dateFrom && new Date(inv.issueDate) < new Date(dateFrom)) return false;
-      if (dateTo && new Date(inv.issueDate) > new Date(dateTo)) return false;
-      return true;
+  /* ── Data fetching ── */
+  const fetchInvoices = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set('page', String(page));
+      params.set('limit', '20');
+      if (statusFilter) params.set('status', statusFilter);
+      if (debouncedSearch) params.set('search', debouncedSearch);
+      if (clientFilter) params.set('clientId', clientFilter);
+      if (dateFrom) params.set('dateFrom', dateFrom);
+      if (dateTo) params.set('dateTo', dateTo);
+
+      const res = await fetch(`/api/invoices?${params.toString()}`, { headers: getAuthHeaders() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load invoices');
+      setInvoices(data.invoices || []);
+      setPagination(data.pagination || { page, limit: 20, total: 0, totalPages: 0 });
+      setSelectedIds(new Set());
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Failed to load invoices';
+      setLoadError(msg);
+      toast.error(msg);
+      setInvoices([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, statusFilter, debouncedSearch, clientFilter, dateFrom, dateTo]);
+
+  useEffect(() => { queueMicrotask(() => { fetchInvoices(); }); }, [fetchInvoices]);
+
+  /* Real per-status totals (global, from the API's pagination.total) */
+  const fetchTabCounts = useCallback(async () => {
+    try {
+      const statuses = ['', 'draft', 'sent', 'paid', 'overdue', 'partial'];
+      const results = await Promise.all(
+        statuses.map(async (s) => {
+          const params = new URLSearchParams({ limit: '1' });
+          if (s) params.set('status', s);
+          const res = await fetch(`/api/invoices?${params.toString()}`, { headers: getAuthHeaders() });
+          if (!res.ok) return [s, 0] as const;
+          const data = await res.json();
+          return [s, data.pagination?.total ?? 0] as const;
+        })
+      );
+      const counts: Record<string, number> = {};
+      results.forEach(([s, n]) => { counts[s] = n; });
+      setTabCounts(counts);
+    } catch {
+      /* counts are supplementary — the list itself reports errors */
+    }
+  }, []);
+
+  useEffect(() => { queueMicrotask(() => { fetchTabCounts(); }); }, [fetchTabCounts]);
+
+  /* Client filter options — real clients from the invoicing engine's world */
+  useEffect(() => {
+    queueMicrotask(async () => {
+      try {
+        const res = await fetch('/api/clients?limit=100', { headers: getAuthHeaders() });
+        if (res.ok) {
+          const data = await res.json();
+          setClientOptions((data.clients || []).map((c: { id: string; name: string }) => ({ id: c.id, name: c.name })));
+        }
+      } catch { /* filter stays empty */ }
     });
-  }, [invoices, statusFilter, searchQuery, clientFilter, dateFrom, dateTo]);
+  }, []);
 
-  // Stats
-  const stats = useMemo(() => {
-    const all = invoices;
-    return {
-      total: all.length,
-      paid: all.filter(i => i.status === 'paid').reduce((s, i) => s + i.totalAmount, 0),
-      pending: all.filter(i => ['sent', 'partial'].includes(i.status)).reduce((s, i) => s + i.totalAmount - i.payments.reduce((ps, p) => ps + p.amount, 0), 0),
-      overdue: all.filter(i => i.status === 'overdue').reduce((s, i) => s + i.totalAmount - i.payments.reduce((ps, p) => ps + p.amount, 0), 0),
-    };
-  }, [invoices]);
+  /* Stats — real global counts from the API */
+  const stats = useMemo(() => ({
+    total: tabCounts[''] ?? pagination.total,
+    paid: tabCounts['paid'] ?? 0,
+    pending: (tabCounts['sent'] ?? 0) + (tabCounts['partial'] ?? 0),
+    overdue: tabCounts['overdue'] ?? 0,
+  }), [tabCounts, pagination.total]);
 
-  // Tab counts (dynamic)
-  const tabCounts = useMemo(() => ({
-    '': invoices.length,
-    draft: invoices.filter(i => i.status === 'draft').length,
-    sent: invoices.filter(i => i.status === 'sent').length,
-    paid: invoices.filter(i => i.status === 'paid').length,
-    overdue: invoices.filter(i => i.status === 'overdue').length,
-  }), [invoices]);
-
-  // Handlers
+  /* Handlers */
   const toggleSelect = (id: string) => {
     const next = new Set(selectedIds);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -174,314 +212,211 @@ export default function InvoicesPage() {
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.size === filteredInvoices.length) {
+    if (selectedIds.size === invoices.length) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(filteredInvoices.map(i => i.id)));
+      setSelectedIds(new Set(invoices.map(i => i.id)));
     }
   };
 
-  const handleStatusChange = (id: string, newStatus: string) => {
-    setInvoices(prev => prev.map(i => i.id === id ? { ...i, status: newStatus } : i));
-    setActionMenuOpen(null);
+  const openInvoice = (id: string) => {
+    router.push(`/invoices/${id}`);
   };
 
-  const handleDelete = (id: string) => {
-    setInvoices(prev => prev.filter(i => i.id !== id));
-    setSelectedIds(prev => { const next = new Set(prev); next.delete(id); return next; });
-    setActionMenuOpen(null);
+  const patchStatus = async (id: string, newStatus: string) => {
+    setSendingAction(true);
+    try {
+      const res = await fetch(`/api/invoices/${id}`, {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ status: newStatus }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Failed to mark as ${newStatus}`);
+      toast.success(`Invoice marked as ${newStatus}`);
+      await fetchInvoices();
+      await fetchTabCounts();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : `Failed to mark as ${newStatus}`);
+    } finally {
+      setSendingAction(false);
+      setActionMenuOpen(null);
+    }
   };
 
-  const handleDuplicate = (inv: SampleInvoice) => {
-    const newInv: SampleInvoice = {
-      ...inv,
-      id: `inv-${Date.now()}`,
-      invoiceNumber: `INV-2024-${String(invoices.length + 1).padStart(3, '0')}`,
-      status: 'draft',
-      issueDate: new Date().toISOString().split('T')[0],
-      payments: [],
-    };
-    setInvoices(prev => [newInv, ...prev]);
-    setActionMenuOpen(null);
+  const handleDelete = async (id: string) => {
+    setSendingAction(true);
+    try {
+      const res = await fetch(`/api/invoices/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to delete invoice');
+      toast.success('Draft invoice deleted');
+      await fetchInvoices();
+      await fetchTabCounts();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to delete invoice');
+    } finally {
+      setSendingAction(false);
+      setActionMenuOpen(null);
+    }
   };
 
-  const handleCreateSubmit = () => {
-    if (!createForm.clientName || createItems.every(it => !it.description)) return;
-    const subtotal = createItems.reduce((s, it) => s + it.quantity * it.rate, 0);
-    const taxAmount = subtotal * (createForm.taxRate / 100);
-    const totalAmount = subtotal + taxAmount;
-    const newInv: SampleInvoice = {
-      id: `inv-${Date.now()}`,
-      invoiceNumber: `INV-2024-${String(invoices.length + 1).padStart(3, '0')}`,
-      clientName: createForm.clientName,
-      clientEmail: '',
-      clientAvatar: createForm.clientName.split(' ').map(w => w[0]).join('').substring(0, 2).toUpperCase(),
-      projectName: createForm.projectName,
-      status: 'draft',
-      currency: createForm.currency,
-      subtotal,
-      taxRate: createForm.taxRate,
-      taxAmount,
-      discountAmount: 0,
-      totalAmount,
-      issueDate: createForm.issueDate,
-      dueDate: createForm.dueDate || '',
-      items: createItems.map((it, idx) => ({
-        id: `new-li-${idx}`,
-        description: it.description,
-        quantity: it.quantity,
-        rate: it.rate,
-        amount: it.quantity * it.rate,
-      })),
-      notes: createForm.notes,
-      payments: [],
-    };
-    setInvoices(prev => [newInv, ...prev]);
-    setShowCreateModal(false);
-    setCreateForm({ clientName: '', projectName: '', currency: 'USD', issueDate: new Date().toISOString().split('T')[0], dueDate: '', taxRate: 10, notes: '' });
-    setCreateItems([{ description: '', quantity: 1, rate: 0 }]);
+  const handleDuplicate = async (inv: InvoiceRow) => {
+    setSendingAction(true);
+    setActionMenuOpen(null);
+    try {
+      /* Copy the source invoice's line items over a fresh draft via the real engine */
+      const detailRes = await fetch(`/api/invoices/${inv.id}`, { headers: getAuthHeaders() });
+      const detailData = await detailRes.json();
+      if (!detailRes.ok) throw new Error(detailData.error || 'Failed to load invoice lines');
+
+      const createRes = await fetch('/api/invoices', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          companyId: inv.company?.id,
+          clientId: inv.client?.id || undefined,
+          projectId: inv.project?.id || undefined,
+          currency: inv.currency,
+          taxRate: inv.taxRate,
+          notes: detailData.invoice?.notes || undefined,
+        }),
+      });
+      const created = await createRes.json();
+      if (!createRes.ok) throw new Error(created.error || 'Failed to create duplicate');
+      const newId: string = created.invoice.id;
+
+      const lines = detailData.invoice?.lineItems || [];
+      for (const li of lines) {
+        await fetch(`/api/invoices/${newId}/line-items`, {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({
+            description: li.description,
+            quantity: li.quantity,
+            rate: li.rate,
+            taxable: li.taxable,
+            date: li.date || undefined,
+          }),
+        });
+      }
+      toast.success(`Duplicated as ${created.invoice.invoiceNumber} (draft)`);
+      await fetchInvoices();
+      await fetchTabCounts();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to duplicate invoice');
+    } finally {
+      setSendingAction(false);
+    }
   };
+
+  const handleBulkSend = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    let sent = 0;
+    let failed = 0;
+    setSendingAction(true);
+    for (const id of ids) {
+      try {
+        const res = await fetch(`/api/invoices/${id}`, {
+          method: 'PATCH',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ status: 'sent' }),
+        });
+        if (res.ok) sent++; else failed++;
+      } catch { failed++; }
+    }
+    setSendingAction(false);
+    if (failed === 0) toast.success(`${sent} invoice${sent > 1 ? 's' : ''} sent`);
+    else toast.error(`${sent} sent, ${failed} failed (only drafts / non-terminal invoices can be sent)`);
+    await fetchInvoices();
+    await fetchTabCounts();
+  };
+
+  /* Create invoice form */
+  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    if (!showCreateModal) return;
+    queueMicrotask(async () => {
+      try {
+        const res = await fetch('/api/companies', { headers: getAuthHeaders() });
+        if (res.ok) {
+          const data = await res.json();
+          setCompanies((data.companies || []).map((c: { id: string; name: string }) => ({ id: c.id, name: c.name })));
+        }
+      } catch { /* form shows "no companies" honestly */ }
+    });
+  }, [showCreateModal]);
+
+  const [createForm, setCreateForm] = useState({
+    companyId: '',
+    clientId: '',
+    currency: 'INR',
+    issueDate: new Date().toISOString().split('T')[0],
+    dueDate: '',
+    taxRate: 0,
+    notes: '',
+  });
+  const [createItems, setCreateItems] = useState([
+    { description: '', quantity: 1, rate: 0 },
+  ]);
+  const [creating, setCreating] = useState(false);
 
   const createSubtotal = createItems.reduce((s, it) => s + it.quantity * it.rate, 0);
   const createTax = createSubtotal * (createForm.taxRate / 100);
   const createTotal = createSubtotal + createTax;
 
-  // Invoice detail view
-  if (selectedInvoice) {
-    const inv = selectedInvoice;
-    const paidAmount = inv.payments.reduce((s, p) => s + p.amount, 0);
-    const balanceDue = inv.totalAmount - paidAmount;
+  const handleCreateSubmit = async () => {
+    if (!createForm.companyId) { toast.error('Please select a company'); return; }
+    const items = createItems.filter(it => it.description.trim());
+    if (items.length === 0) { toast.error('Add at least one line item with a description'); return; }
+    setCreating(true);
+    try {
+      const res = await fetch('/api/invoices', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          companyId: createForm.companyId,
+          clientId: createForm.clientId || undefined,
+          currency: createForm.currency,
+          taxRate: createForm.taxRate,
+          issueDate: createForm.issueDate,
+          dueDate: createForm.dueDate || undefined,
+          notes: createForm.notes || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to create invoice');
+      const newId: string = data.invoice.id;
 
-    return (
-      <div className="p-6 space-y-6 animate-fade-in">
-        {/* Back button */}
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setSelectedInvoice(null)}
-            className="flex items-center gap-2 text-thb-text-secondary hover:text-thb-text-primary transition-colors text-sm font-medium"
-          >
-            <FiArrowLeft className="w-4 h-4" /> Back to Invoices
-          </button>
-          <FiChevronRight className="w-4 h-4 text-thb-text-muted" />
-          <span className="text-sm font-semibold text-thb-text-primary">{inv.invoiceNumber}</span>
-        </div>
+      for (const it of items) {
+        const lineRes = await fetch(`/api/invoices/${newId}/line-items`, {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ description: it.description, quantity: it.quantity, rate: it.rate }),
+        });
+        if (!lineRes.ok) {
+          const lineErr = await lineRes.json().catch(() => ({}));
+          throw new Error(lineErr.error || 'Failed to add line item');
+        }
+      }
 
-        {/* Invoice Header */}
-        <div className="thb-card p-6">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-xl bg-green-50 flex items-center justify-center flex-shrink-0">
-                <FiFileText className="w-6 h-6 text-green-600" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-thb-text-primary">{inv.invoiceNumber}</h1>
-                <p className="text-thb-text-secondary mt-0.5">{inv.projectName}</p>
-                <div className="flex items-center gap-3 mt-2">
-                  <span className={getStatusBadge(inv.status)}>{formatStatus(inv.status)}</span>
-                  <span className="text-xs text-thb-text-muted">{inv.currency}</span>
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              {inv.status === 'draft' && (
-                <>
-                  <button onClick={() => { handleStatusChange(inv.id, 'sent'); setSelectedInvoice({ ...inv, status: 'sent' }); }} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg bg-green-50 text-green-700 hover:bg-green-100 transition-colors">
-                    <FiSend className="w-3.5 h-3.5" /> Send
-                  </button>
-                  <button onClick={() => { handleStatusChange(inv.id, 'paid'); setSelectedInvoice({ ...inv, status: 'paid' }); }} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors">
-                    <FiCheck className="w-3.5 h-3.5" /> Mark Paid
-                  </button>
-                </>
-              )}
-              {inv.status === 'sent' && (
-                <button onClick={() => { handleStatusChange(inv.id, 'paid'); setSelectedInvoice({ ...inv, status: 'paid' }); }} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors">
-                  <FiCheck className="w-3.5 h-3.5" /> Mark Paid
-                </button>
-              )}
-              <button className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors">
-                <FiPrinter className="w-3.5 h-3.5" /> Print
-              </button>
-              <button className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors">
-                <FiDownload className="w-3.5 h-3.5" /> Download PDF
-              </button>
-            </div>
-          </div>
-        </div>
+      toast.success(`Draft ${data.invoice.invoiceNumber} created`);
+      setShowCreateModal(false);
+      setCreateForm({ companyId: '', clientId: '', currency: 'INR', issueDate: new Date().toISOString().split('T')[0], dueDate: '', taxRate: 0, notes: '' });
+      setCreateItems([{ description: '', quantity: 1, rate: 0 }]);
+      await fetchInvoices();
+      await fetchTabCounts();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to create invoice');
+    } finally {
+      setCreating(false);
+    }
+  };
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left: Invoice Details */}
-          <div className="lg:col-span-2 space-y-6">
-            {/* Client & Dates */}
-            <div className="thb-card p-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-thb-text-muted mb-3">Bill To</h3>
-                  <div className="flex items-center gap-3">
-                    <div className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-semibold ${AVATAR_COLORS[inv.clientAvatar] || 'bg-slate-100 text-slate-600'}`}>
-                      {inv.clientAvatar}
-                    </div>
-                    <div>
-                      <p className="font-semibold text-thb-text-primary">{inv.clientName}</p>
-                      <p className="text-sm text-thb-text-secondary">{inv.clientEmail}</p>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-thb-text-muted mb-3">Invoice Details</h3>
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-thb-text-secondary">Issue Date</span>
-                      <span className="font-medium text-thb-text-primary">{formatDate(inv.issueDate)}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-thb-text-secondary">Due Date</span>
-                      <span className={`font-medium ${inv.status === 'overdue' ? 'text-red-600' : 'text-thb-text-primary'}`}>{formatDate(inv.dueDate)}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-thb-text-secondary">Project</span>
-                      <span className="font-medium text-thb-text-primary">{inv.projectName}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+  const filtersActive = statusFilter || debouncedSearch || clientFilter || dateFrom || dateTo;
 
-            {/* Line Items */}
-            <div className="thb-card overflow-hidden">
-              <div className="px-6 py-4 border-b border-thb-border">
-                <h3 className="text-sm font-semibold text-thb-text-primary">Line Items</h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="bg-slate-50/80">
-                      <th className="text-left px-6 py-3 text-xs font-semibold text-thb-text-muted uppercase tracking-wider">Description</th>
-                      <th className="text-right px-4 py-3 text-xs font-semibold text-thb-text-muted uppercase tracking-wider">Qty</th>
-                      <th className="text-right px-4 py-3 text-xs font-semibold text-thb-text-muted uppercase tracking-wider">Rate</th>
-                      <th className="text-right px-6 py-3 text-xs font-semibold text-thb-text-muted uppercase tracking-wider">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-thb-border">
-                    {inv.items.map(item => (
-                      <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
-                        <td className="px-6 py-3.5 text-thb-text-primary">{item.description}</td>
-                        <td className="px-4 py-3.5 text-right text-thb-text-secondary">{item.quantity}</td>
-                        <td className="px-4 py-3.5 text-right text-thb-text-secondary">{formatCurrency(item.rate, inv.currency)}</td>
-                        <td className="px-6 py-3.5 text-right font-medium text-thb-text-primary">{formatCurrency(item.amount, inv.currency)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {/* Totals */}
-              <div className="px-6 py-4 bg-slate-50/50 border-t border-thb-border">
-                <div className="max-w-xs ml-auto space-y-2">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-thb-text-secondary">Subtotal</span>
-                    <span className="text-thb-text-primary">{formatCurrency(inv.subtotal, inv.currency)}</span>
-                  </div>
-                  {inv.discountAmount > 0 && (
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-thb-text-secondary">Discount</span>
-                      <span className="text-emerald-600">-{formatCurrency(inv.discountAmount, inv.currency)}</span>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-thb-text-secondary">Tax ({inv.taxRate}%)</span>
-                    <span className="text-thb-text-primary">{formatCurrency(inv.taxAmount, inv.currency)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-base font-bold pt-2 border-t border-thb-border">
-                    <span className="text-thb-text-primary">Total</span>
-                    <span className="text-thb-text-primary">{formatCurrency(inv.totalAmount, inv.currency)}</span>
-                  </div>
-                  {inv.payments.length > 0 && (
-                    <>
-                      <div className="flex items-center justify-between text-sm pt-1">
-                        <span className="text-emerald-600">Paid</span>
-                        <span className="text-emerald-600">-{formatCurrency(paidAmount, inv.currency)}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-sm font-bold pt-2 border-t border-thb-border">
-                        <span className={balanceDue > 0 ? 'text-amber-600' : 'text-emerald-600'}>Balance Due</span>
-                        <span className={balanceDue > 0 ? 'text-amber-600' : 'text-emerald-600'}>{formatCurrency(balanceDue, inv.currency)}</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Notes */}
-            {inv.notes && (
-              <div className="thb-card p-6">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-thb-text-muted mb-2">Notes</h3>
-                <p className="text-sm text-thb-text-secondary leading-relaxed">{inv.notes}</p>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Payment History & Summary */}
-          <div className="space-y-6">
-            {/* Payment Summary */}
-            <div className="thb-card p-6">
-              <h3 className="text-sm font-semibold text-thb-text-primary mb-4">Payment Summary</h3>
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-thb-text-secondary">Invoice Total</span>
-                  <span className="text-sm font-bold text-thb-text-primary">{formatCurrency(inv.totalAmount, inv.currency)}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-thb-text-secondary">Amount Paid</span>
-                  <span className="text-sm font-semibold text-emerald-600">{formatCurrency(paidAmount, inv.currency)}</span>
-                </div>
-                <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${inv.status === 'paid' ? 'bg-emerald-500' : inv.status === 'overdue' ? 'bg-red-500' : 'bg-amber-500'}`}
-                    style={{ width: `${Math.min(100, (paidAmount / inv.totalAmount) * 100)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between pt-2 border-t border-thb-border">
-                  <span className="text-sm font-semibold">Balance Due</span>
-                  <span className={`text-sm font-bold ${balanceDue > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                    {formatCurrency(balanceDue, inv.currency)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Payment History */}
-            <div className="thb-card p-6">
-              <h3 className="text-sm font-semibold text-thb-text-primary mb-4">Payment History</h3>
-              {inv.payments.length === 0 ? (
-                <div className="text-center py-6">
-                  <FiDollarSign className="w-8 h-8 text-thb-text-muted mx-auto mb-2" />
-                  <p className="text-sm text-thb-text-muted">No payments recorded</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {inv.payments.map(p => (
-                    <div key={p.id} className="flex items-start gap-3 pb-3 border-b border-thb-border last:border-0 last:pb-0">
-                      <div className="w-8 h-8 rounded-full bg-emerald-50 flex items-center justify-center flex-shrink-0 mt-0.5">
-                        <FiCheck className="w-4 h-4 text-emerald-600" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
-                          <p className="text-sm font-medium text-thb-text-primary">{formatCurrency(p.amount, inv.currency)}</p>
-                          <span className="text-xs text-thb-text-muted">{formatDate(p.date)}</span>
-                        </div>
-                        <p className="text-xs text-thb-text-secondary mt-0.5">{p.method} · {p.reference}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Main list view
+  /* Main list view */
   return (
     <div className="p-6 space-y-6">
       {/* ─── Header ─── */}
@@ -498,7 +433,11 @@ export default function InvoicesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-thb-border text-thb-text-secondary hover:bg-slate-50 hover:text-thb-text-primary transition-colors">
+          <button
+            disabled
+            title="Invoice PDF export is not available yet"
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-thb-border text-thb-text-secondary opacity-60 cursor-not-allowed"
+          >
             <FiDownload className="w-4 h-4" /> Export
           </button>
           <button
@@ -510,7 +449,7 @@ export default function InvoicesPage() {
         </div>
       </div>
 
-      {/* ─── Stats Row ─── */}
+      {/* ─── Stats Row (real global counts from the API) ─── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="thb-card p-5 thb-card-hover">
           <div className="flex items-center justify-between mb-3">
@@ -529,8 +468,8 @@ export default function InvoicesPage() {
               <FiDollarSign className="w-4 h-4 text-emerald-600" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-emerald-600">{formatCurrency(stats.paid, 'USD')}</p>
-          <p className="text-xs text-thb-text-muted mt-1">{invoices.filter(i => i.status === 'paid').length} invoices</p>
+          <p className="text-2xl font-bold text-emerald-600">{stats.paid}</p>
+          <p className="text-xs text-thb-text-muted mt-1">invoices</p>
         </div>
         <div className="thb-card p-5 thb-card-hover">
           <div className="flex items-center justify-between mb-3">
@@ -539,8 +478,8 @@ export default function InvoicesPage() {
               <FiClock className="w-4 h-4 text-amber-600" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-amber-600">{formatCurrency(stats.pending, 'USD')}</p>
-          <p className="text-xs text-thb-text-muted mt-1">{invoices.filter(i => ['sent', 'partial'].includes(i.status)).length} invoices</p>
+          <p className="text-2xl font-bold text-amber-600">{stats.pending}</p>
+          <p className="text-xs text-thb-text-muted mt-1">sent or partially paid</p>
         </div>
         <div className="thb-card p-5 thb-card-hover">
           <div className="flex items-center justify-between mb-3">
@@ -549,8 +488,8 @@ export default function InvoicesPage() {
               <FiAlertCircle className="w-4 h-4 text-red-600" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-red-600">{formatCurrency(stats.overdue, 'USD')}</p>
-          <p className="text-xs text-thb-text-muted mt-1">{invoices.filter(i => i.status === 'overdue').length} invoices</p>
+          <p className="text-2xl font-bold text-red-600">{stats.overdue}</p>
+          <p className="text-xs text-thb-text-muted mt-1">invoices</p>
         </div>
       </div>
 
@@ -560,8 +499,8 @@ export default function InvoicesPage() {
         <div className="flex items-center gap-1 border-b border-thb-border px-4 overflow-x-auto">
           {STATUS_TABS.map(tab => (
             <button
-              key={tab.key}
-              onClick={() => setStatusFilter(tab.key)}
+              key={tab.key || 'all'}
+              onClick={() => { setStatusFilter(tab.key); setPage(1); }}
               className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
                 statusFilter === tab.key
                   ? 'border-thb-primary text-thb-primary'
@@ -572,7 +511,7 @@ export default function InvoicesPage() {
               <span className={`text-xs px-1.5 py-0.5 rounded-full ${
                 statusFilter === tab.key ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-thb-text-muted'
               }`}>
-                {tabCounts[tab.key as keyof typeof tabCounts] ?? 0}
+                {tabCounts[tab.key] ?? 0}
               </span>
             </button>
           ))}
@@ -584,9 +523,9 @@ export default function InvoicesPage() {
             <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-thb-text-muted" />
             <input
               type="text"
-              placeholder="Search by invoice #, client, or project..."
+              placeholder="Search by invoice # or notes..."
               value={searchQuery}
-              onChange={e => setSearchQuery(sanitizeSearch(e.target.value))}
+              onChange={e => { setSearchQuery(sanitizeSearch(e.target.value)); setPage(1); }}
               className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary transition-colors bg-white"
             />
           </div>
@@ -611,12 +550,12 @@ export default function InvoicesPage() {
                 <label className="block text-xs font-medium text-thb-text-secondary mb-1.5">Client</label>
                 <select
                   value={clientFilter}
-                  onChange={e => setClientFilter(e.target.value)}
+                  onChange={e => { setClientFilter(e.target.value); setPage(1); }}
                   className="w-full px-3 py-2 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
                 >
                   <option value="">All Clients</option>
-                  {CLIENT_NAMES.map(name => (
-                    <option key={name} value={name}>{name}</option>
+                  {clientOptions.map(c => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
               </div>
@@ -625,7 +564,7 @@ export default function InvoicesPage() {
                 <input
                   type="date"
                   value={dateFrom}
-                  onChange={e => setDateFrom(e.target.value)}
+                  onChange={e => { setDateFrom(e.target.value); setPage(1); }}
                   className="w-full px-3 py-2 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
                 />
               </div>
@@ -634,14 +573,14 @@ export default function InvoicesPage() {
                 <input
                   type="date"
                   value={dateTo}
-                  onChange={e => setDateTo(e.target.value)}
+                  onChange={e => { setDateTo(e.target.value); setPage(1); }}
                   className="w-full px-3 py-2 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
                 />
               </div>
             </div>
-            {(clientFilter || dateFrom || dateTo) && (
+            {filtersActive && (
               <button
-                onClick={() => { setClientFilter(''); setDateFrom(''); setDateTo(''); }}
+                onClick={() => { setClientFilter(''); setDateFrom(''); setDateTo(''); setStatusFilter(''); setSearchQuery(''); setDebouncedSearch(''); setPage(1); }}
                 className="mt-3 text-xs font-medium text-thb-primary hover:text-thb-primary-dark transition-colors"
               >
                 Clear all filters
@@ -650,6 +589,18 @@ export default function InvoicesPage() {
           </div>
         )}
       </div>
+
+      {/* ─── Load error ─── */}
+      {loadError && !loading && (
+        <div className="thb-card p-6 text-center">
+          <FiAlertCircle className="w-10 h-10 text-red-400 mx-auto mb-3" />
+          <p className="text-thb-text-secondary font-medium">Couldn&apos;t load invoices</p>
+          <p className="text-sm text-thb-text-muted mt-1">{loadError}</p>
+          <button onClick={() => fetchInvoices()} className="mt-3 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-thb-primary text-white hover:bg-thb-primary-dark">
+            Try again
+          </button>
+        </div>
+      )}
 
       {/* ─── Invoices Table ─── */}
       <div className="thb-card overflow-hidden">
@@ -660,7 +611,11 @@ export default function InvoicesPage() {
               {selectedIds.size} invoice{selectedIds.size > 1 ? 's' : ''} selected
             </span>
             <div className="flex items-center gap-2">
-              <button className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-white text-green-700 border border-green-200 hover:bg-green-50 transition-colors">
+              <button
+                onClick={handleBulkSend}
+                disabled={sendingAction}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-white text-green-700 border border-green-200 hover:bg-green-50 transition-colors disabled:opacity-50"
+              >
                 <FiSend className="w-3.5 h-3.5" /> Send Selected
               </button>
               <button
@@ -680,7 +635,7 @@ export default function InvoicesPage() {
                 <th className="w-12 px-4 py-3">
                   <input
                     type="checkbox"
-                    checked={selectedIds.size === filteredInvoices.length && filteredInvoices.length > 0}
+                    checked={selectedIds.size === invoices.length && invoices.length > 0}
                     onChange={toggleSelectAll}
                     className="w-4 h-4 rounded border-slate-300 text-thb-primary focus:ring-thb-primary/20 cursor-pointer"
                   />
@@ -695,7 +650,20 @@ export default function InvoicesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-thb-border">
-              {filteredInvoices.length === 0 ? (
+              {loading ? (
+                Array.from({ length: 4 }).map((_, i) => (
+                  <tr key={i} className="animate-pulse">
+                    <td className="px-4 py-3.5"><div className="h-4 w-4 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-24 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-32 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-20 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-20 bg-slate-200 rounded" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-16 bg-slate-200 rounded ml-auto" /></td>
+                    <td className="px-4 py-3.5"><div className="h-5 w-16 bg-slate-200 rounded-full" /></td>
+                    <td className="px-4 py-3.5"><div className="h-3 w-16 bg-slate-200 rounded ml-auto" /></td>
+                  </tr>
+                ))
+              ) : invoices.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-center py-16">
                     <div className="flex flex-col items-center gap-3">
@@ -703,24 +671,26 @@ export default function InvoicesPage() {
                         <FiFileText className="w-6 h-6 text-thb-text-muted" />
                       </div>
                       <p className="text-thb-text-secondary font-medium">No invoices found</p>
-                      <p className="text-xs text-thb-text-muted">Try adjusting your filters or create a new invoice</p>
-                      <button
-                        onClick={() => setShowCreateModal(true)}
-                        className="mt-2 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-thb-primary text-white hover:bg-thb-primary-dark transition-colors"
-                      >
-                        <FiPlus className="w-4 h-4" /> Create Invoice
-                      </button>
+                      <p className="text-xs text-thb-text-muted">
+                        {filtersActive ? 'Try adjusting your filters' : 'Create a draft invoice to get started'}
+                      </p>
+                      {!filtersActive && (
+                        <button
+                          onClick={() => setShowCreateModal(true)}
+                          className="mt-2 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-thb-primary text-white hover:bg-thb-primary-dark transition-colors"
+                        >
+                          <FiPlus className="w-4 h-4" /> Create Invoice
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
-              ) : filteredInvoices.map(inv => {
-                const paidAmount = inv.payments.reduce((s, p) => s + p.amount, 0);
-                const isPartial = paidAmount > 0 && paidAmount < inv.totalAmount;
-                const displayStatus = inv.status === 'partial' || isPartial ? 'partial' : inv.status;
+              ) : invoices.map(inv => {
+                const avatar = initialsOf(inv.client?.name);
                 return (
-                  <tr key={inv.id} className={`hover:bg-slate-50/50 transition-colors ${selectedIds.has(inv.id) ? 'bg-green-50/30' : ''}`}>
+                  <tr key={inv.id} onClick={() => openInvoice(inv.id)} className={`hover:bg-slate-50/50 transition-colors cursor-pointer ${selectedIds.has(inv.id) ? 'bg-green-50/30' : ''}`}>
                     {/* Checkbox */}
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={selectedIds.has(inv.id)}
@@ -731,7 +701,7 @@ export default function InvoicesPage() {
                     {/* Invoice # */}
                     <td className="px-4 py-3.5">
                       <button
-                        onClick={() => setSelectedInvoice(inv)}
+                        onClick={e => { e.stopPropagation(); openInvoice(inv.id); }}
                         className="font-medium text-thb-primary hover:text-thb-primary-dark transition-colors hover:underline"
                       >
                         {inv.invoiceNumber}
@@ -740,12 +710,12 @@ export default function InvoicesPage() {
                     {/* Client */}
                     <td className="px-4 py-3.5">
                       <div className="flex items-center gap-2.5">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold flex-shrink-0 ${AVATAR_COLORS[inv.clientAvatar] || 'bg-slate-100 text-slate-600'}`}>
-                          {inv.clientAvatar}
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold flex-shrink-0 ${AVATAR_COLORS[avatar] || 'bg-slate-100 text-slate-600'}`}>
+                          {avatar}
                         </div>
                         <div className="min-w-0">
-                          <p className="font-medium text-thb-text-primary truncate">{inv.clientName}</p>
-                          <p className="text-xs text-thb-text-muted truncate">{inv.projectName}</p>
+                          <p className="font-medium text-thb-text-primary truncate">{inv.client?.name || 'No client'}</p>
+                          <p className="text-xs text-thb-text-muted truncate">{inv.project?.name || `${inv._count.lineItems} line item${inv._count.lineItems === 1 ? '' : 's'}`}</p>
                         </div>
                       </div>
                     </td>
@@ -760,34 +730,32 @@ export default function InvoicesPage() {
                     {/* Amount */}
                     <td className="px-4 py-3.5 text-right">
                       <p className="font-semibold text-thb-text-primary">{formatCurrency(inv.totalAmount, inv.currency)}</p>
-                      {paidAmount > 0 && paidAmount < inv.totalAmount && (
-                        <p className="text-xs text-emerald-600 mt-0.5">{formatCurrency(paidAmount, inv.currency)} paid</p>
-                      )}
                     </td>
                     {/* Status */}
                     <td className="px-4 py-3.5">
-                      <span className={getStatusBadge(displayStatus)}>{formatStatus(displayStatus)}</span>
+                      <span className={getStatusBadge(inv.status)}>{formatStatus(inv.status)}</span>
                     </td>
                     {/* Actions */}
-                    <td className="px-4 py-3.5">
+                    <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-1">
                         <button
-                          onClick={() => setSelectedInvoice(inv)}
+                          onClick={() => openInvoice(inv.id)}
                           className="p-1.5 text-thb-text-muted hover:text-thb-primary hover:bg-green-50 rounded-md transition-colors"
                           title="View"
                         >
                           <FiEye className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => setSelectedInvoice(inv)}
+                          onClick={() => openInvoice(inv.id)}
                           className="p-1.5 text-thb-text-muted hover:text-amber-600 hover:bg-amber-50 rounded-md transition-colors"
                           title="Edit"
                         >
                           <FiEdit2 className="w-4 h-4" />
                         </button>
-                        {inv.status === 'draft' && (
+                        {(inv.status === 'draft' || inv.status === 'issued') && (
                           <button
-                            onClick={() => handleStatusChange(inv.id, 'sent')}
+                            onClick={() => patchStatus(inv.id, 'sent')}
+                            disabled={sendingAction}
                             className="p-1.5 text-thb-text-muted hover:text-green-600 hover:bg-green-50 rounded-md transition-colors"
                             title="Send"
                           >
@@ -795,8 +763,9 @@ export default function InvoicesPage() {
                           </button>
                         )}
                         <button
-                          className="p-1.5 text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 rounded-md transition-colors"
-                          title="Download"
+                          disabled
+                          title="Invoice PDF export is not available yet"
+                          className="p-1.5 text-thb-text-muted opacity-40 cursor-not-allowed rounded-md"
                         >
                           <FiDownload className="w-4 h-4" />
                         </button>
@@ -813,13 +782,15 @@ export default function InvoicesPage() {
                             <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-lg shadow-lg border border-thb-border py-1 z-50 animate-fade-in">
                               <button
                                 onClick={() => handleDuplicate(inv)}
+                                disabled={sendingAction}
                                 className="flex items-center gap-2 w-full px-3 py-2 text-sm text-thb-text-secondary hover:bg-slate-50 hover:text-thb-text-primary transition-colors"
                               >
                                 <FiCopy className="w-3.5 h-3.5" /> Duplicate
                               </button>
-                              {inv.status !== 'paid' && (
+                              {inv.status !== 'paid' && inv.status !== 'cancelled' && (
                                 <button
-                                  onClick={() => handleStatusChange(inv.id, 'paid')}
+                                  onClick={() => patchStatus(inv.id, 'paid')}
+                                  disabled={sendingAction}
                                   className="flex items-center gap-2 w-full px-3 py-2 text-sm text-emerald-600 hover:bg-emerald-50 transition-colors"
                                 >
                                   <FiCheck className="w-3.5 h-3.5" /> Mark as Paid
@@ -828,6 +799,7 @@ export default function InvoicesPage() {
                               {inv.status === 'draft' && (
                                 <button
                                   onClick={() => handleDelete(inv.id)}
+                                  disabled={sendingAction}
                                   className="flex items-center gap-2 w-full px-3 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors"
                                 >
                                   <FiTrash2 className="w-3.5 h-3.5" /> Delete
@@ -845,16 +817,35 @@ export default function InvoicesPage() {
           </table>
         </div>
 
-        {/* Table Footer */}
-        {filteredInvoices.length > 0 && (
+        {/* Table Footer — pagination + honest page-scoped total */}
+        {!loading && invoices.length > 0 && (
           <div className="px-4 py-3 border-t border-thb-border bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2">
             <p className="text-xs text-thb-text-muted">
-              Showing {filteredInvoices.length} of {invoices.length} invoices
+              Showing {invoices.length} of {pagination.total} invoices
             </p>
             <div className="flex items-center gap-1">
               <span className="text-xs text-thb-text-muted mr-2">
-                Total: <strong className="text-thb-text-primary">{formatCurrency(filteredInvoices.reduce((s, i) => s + i.totalAmount, 0), 'USD')}</strong>
+                Page total (this page): <strong className="text-thb-text-primary">{formatCurrency(invoices.reduce((s, i) => s + i.totalAmount, 0), invoices[0]?.currency || 'INR')}</strong>
               </span>
+              <button
+                onClick={() => setPage(p => Math.max(1, p - 1))}
+                disabled={pagination.page <= 1}
+                className="p-1.5 text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 rounded-md disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Previous page"
+              >
+                <FiChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-xs text-thb-text-muted px-1">
+                {pagination.page}{pagination.totalPages ? ` / ${pagination.totalPages}` : ''}
+              </span>
+              <button
+                onClick={() => setPage(p => p + 1)}
+                disabled={pagination.totalPages <= pagination.page}
+                className="p-1.5 text-thb-text-muted hover:text-thb-text-primary hover:bg-slate-100 rounded-md disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Next page"
+              >
+                <FiChevronRight className="w-4 h-4" />
+              </button>
             </div>
           </div>
         )}
@@ -873,7 +864,7 @@ export default function InvoicesPage() {
                 <h2 className="text-lg font-semibold text-thb-text-primary flex items-center gap-2">
                   <FiPlus className="w-5 h-5 text-thb-primary" /> Create New Invoice
                 </h2>
-                <p className="text-xs text-thb-text-muted mt-0.5">Fill in the details to create a draft invoice</p>
+                <p className="text-xs text-thb-text-muted mt-0.5">Creates a draft invoice via the invoicing engine</p>
               </div>
               <button onClick={() => setShowCreateModal(false)} className="p-2 hover:bg-slate-100 rounded-lg text-thb-text-muted hover:text-thb-text-primary transition-colors">
                 <FiX className="w-5 h-5" />
@@ -882,42 +873,38 @@ export default function InvoicesPage() {
 
             {/* Modal Body */}
             <div className="p-5 space-y-5">
-              {/* Client & Project */}
+              {/* Company & Client */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-thb-text-secondary mb-1.5">
-                    Client Name <span className="text-red-500">*</span>
+                    Company <span className="text-red-500">*</span>
                   </label>
                   <select
-                    value={createForm.clientName}
-                    onChange={e => setCreateForm({ ...createForm, clientName: e.target.value })}
+                    value={createForm.companyId}
+                    onChange={e => setCreateForm({ ...createForm, companyId: e.target.value })}
                     className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
                   >
-                    <option value="">Select client...</option>
-                    {CLIENT_NAMES.map(name => (
-                      <option key={name} value={name}>{name}</option>
+                    <option value="">Select company...</option>
+                    {companies.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
                     ))}
-                    <option value="__new__">+ New Client</option>
                   </select>
-                  {createForm.clientName === '__new__' && (
-                    <input
-                      type="text"
-                      placeholder="Enter new client name"
-                      onChange={e => setCreateForm({ ...createForm, clientName: e.target.value })}
-                      className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white mt-2"
-                      autoFocus
-                    />
+                  {companies.length === 0 && (
+                    <p className="text-xs text-thb-text-muted mt-1">No companies available yet — create one under Company settings first.</p>
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-thb-text-secondary mb-1.5">Project</label>
-                  <input
-                    type="text"
-                    placeholder="Project name"
-                    value={createForm.projectName}
-                    onChange={e => setCreateForm({ ...createForm, projectName: e.target.value })}
+                  <label className="block text-xs font-medium text-thb-text-secondary mb-1.5">Client</label>
+                  <select
+                    value={createForm.clientId}
+                    onChange={e => setCreateForm({ ...createForm, clientId: e.target.value })}
                     className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
-                  />
+                  >
+                    <option value="">No client</option>
+                    {clientOptions.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -948,8 +935,8 @@ export default function InvoicesPage() {
                     onChange={e => setCreateForm({ ...createForm, currency: e.target.value })}
                     className="w-full px-3 py-2.5 rounded-lg border border-thb-border text-sm focus:outline-none focus:ring-2 focus:ring-thb-primary/20 focus:border-thb-primary bg-white"
                   >
-                    <option value="USD">USD ($)</option>
                     <option value="INR">INR (₹)</option>
+                    <option value="USD">USD ($)</option>
                     <option value="EUR">EUR (€)</option>
                     <option value="GBP">GBP (£)</option>
                     <option value="SGD">SGD (S$)</option>
@@ -1090,10 +1077,10 @@ export default function InvoicesPage() {
               </button>
               <button
                 onClick={handleCreateSubmit}
-                disabled={!createForm.clientName}
+                disabled={!createForm.companyId || creating}
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-thb-primary text-white hover:bg-thb-primary-dark shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <FiFileText className="w-4 h-4" /> Create Draft Invoice
+                <FiFileText className="w-4 h-4" /> {creating ? 'Creating...' : 'Create Draft Invoice'}
               </button>
             </div>
           </div>

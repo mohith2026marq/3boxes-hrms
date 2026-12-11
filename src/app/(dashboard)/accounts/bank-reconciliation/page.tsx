@@ -1,36 +1,22 @@
 'use client';
 
 import { useState } from 'react';
-import { FiRefreshCw, FiCheck, FiX, FiSearch } from 'react-icons/fi';
-import toast from 'react-hot-toast';
-import { useAuthStore } from '@/store/authStore';
+import { FiRefreshCw, FiCheck, FiSearch, FiFileText } from 'react-icons/fi';
 
-const bankLines = [
-  { id: '1', date: '2026-06-28', description: 'Client Payment - ABC Corp', amount: 75000, type: 'credit', matched: true },
-  { id: '2', date: '2026-06-28', description: 'Salary Disbursement', amount: 450000, type: 'debit', matched: true },
-  { id: '3', date: '2026-06-27', description: 'NEFT Transfer In', amount: 25000, type: 'credit', matched: false },
-  { id: '4', date: '2026-06-27', description: 'Office Rent Payment', amount: 85000, type: 'debit', matched: true },
-  { id: '5', date: '2026-06-26', description: ' Petty Cash Withdrawal', amount: 5000, type: 'debit', matched: false },
-  { id: '6', date: '2026-06-25', description: 'Vendor Payment - IT Services', amount: 45000, type: 'debit', matched: true },
-  { id: '7', date: '2026-06-24', description: 'Interest Credit', amount: 1200, type: 'credit', matched: false },
-  { id: '8', date: '2026-06-23', description: 'Tax Payment - TDS', amount: 32000, type: 'debit', matched: true },
-];
-
-const bookEntries = [
-  { id: '1', date: '2026-06-28', description: 'ABC Corp Payment Received', amount: 75000, type: 'credit', matched: true },
-  { id: '2', date: '2026-06-28', description: 'Payroll - June 2026', amount: 450000, type: 'debit', matched: true },
-  { id: '3', date: '2026-06-27', description: 'Rent - July 2026', amount: 85000, type: 'debit', matched: true },
-  { id: '4', date: '2026-06-26', description: 'IT Vendor Payment', amount: 45000, type: 'debit', matched: true },
-  { id: '5', date: '2026-06-23', description: 'TDS Payment', amount: 32000, type: 'debit', matched: true },
-];
+/* W2B-ACCOUNTS — honesty fix: there is no bank feed or reconciliation
+   backend. The fabricated bank statement lines / book entries and the
+   invented HDFC/ICICI/SBI account list were removed; both tables keep their
+   headers with zero rows + empty states, the counts are computed from the
+   (empty) real data set, and "Save Reconciliation" honestly reports that
+   nothing can be saved. */
 
 export default function BankReconciliationPage() {
-  const { user } = useAuthStore();
-  const [selectedBank, setSelectedBank] = useState('HDFC Current Account');
   const [searchTerm, setSearchTerm] = useState('');
 
-  const matchedCount = bankLines.filter(l => l.matched).length;
-  const unmatchedCount = bankLines.filter(l => !l.matched).length;
+  /* No statement lines exist — counts are derived from the real (empty) set */
+  const bankLines: unknown[] = [];
+  const matchedCount = 0;
+  const unmatchedCount = 0;
 
   return (
     <div className="space-y-6">
@@ -39,7 +25,11 @@ export default function BankReconciliationPage() {
           <h1 className="text-xl font-bold text-thb-text-primary">Bank Reconciliation</h1>
           <p className="text-sm text-thb-text-secondary mt-1">Match bank statement lines with your book entries</p>
         </div>
-        <button onClick={() => toast.success('Reconciliation saved')} className="flex items-center gap-2 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium">
+        <button
+          disabled
+          title="No accounting backend configured yet — there is nothing to reconcile or save"
+          className="flex items-center gap-2 px-4 py-2 bg-green-500 text-white rounded-lg text-sm font-medium opacity-60 cursor-not-allowed"
+        >
           <FiCheck className="w-4 h-4" /> Save Reconciliation
         </button>
       </div>
@@ -60,10 +50,8 @@ export default function BankReconciliationPage() {
       </div>
 
       <div className="flex items-center gap-3">
-        <select value={selectedBank} onChange={e => setSelectedBank(e.target.value)} className="px-3 py-2 rounded-lg border border-slate-200 text-sm">
-          <option>HDFC Current Account</option>
-          <option>ICICI Salary Account</option>
-          <option>SBI Business Account</option>
+        <select disabled className="px-3 py-2 rounded-lg border border-slate-200 text-sm opacity-60 cursor-not-allowed">
+          <option>No bank accounts configured yet</option>
         </select>
         <div className="relative flex-1 max-w-xs">
           <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -85,15 +73,17 @@ export default function BankReconciliationPage() {
               </tr>
             </thead>
             <tbody>
-              {bankLines.filter(l => !searchTerm || l.description.toLowerCase().includes(searchTerm.toLowerCase())).map(line => (
-                <tr key={line.id} className={`border-b border-slate-50 ${line.matched ? 'bg-emerald-50/50' : 'bg-amber-50/50'}`}>
-                  <td className="py-2 px-2 text-thb-text-muted">{line.date}</td>
-                  <td className="py-2 px-2 text-thb-text-primary">{line.description}</td>
-                  <td className={`py-2 px-2 text-right font-medium ${line.type === 'credit' ? 'text-emerald-600' : 'text-red-600'}`}>{line.type === 'credit' ? '+' : '-'}₹{line.amount.toLocaleString()}</td>
-                  <td className="py-2 px-2 text-center"><span className={line.matched ? 'thb-badge thb-badge-success' : 'thb-badge thb-badge-warning'}>{line.matched ? 'Matched' : 'Unmatched'}</span></td>
-                  <td className="py-2 px-2 text-center">{!line.matched && <button onClick={() => toast.success('Line matched')} className="p-1 rounded text-green-600 hover:bg-green-50"><FiCheck className="w-3 h-3" /></button>}</td>
-                </tr>
-              ))}
+              <tr>
+                <td colSpan={5} className="px-2 py-12 text-center">
+                  <FiRefreshCw className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+                  <p className="text-thb-text-secondary font-medium">
+                    No bank statement lines yet — this module has no accounting backend configured yet
+                  </p>
+                  <p className="text-sm text-thb-text-muted mt-1">
+                    Connect an accounting integration under Settings to get started
+                  </p>
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -110,14 +100,17 @@ export default function BankReconciliationPage() {
               </tr>
             </thead>
             <tbody>
-              {bookEntries.map(entry => (
-                <tr key={entry.id} className="border-b border-slate-50 bg-emerald-50/50">
-                  <td className="py-2 px-2 text-thb-text-muted">{entry.date}</td>
-                  <td className="py-2 px-2 text-thb-text-primary">{entry.description}</td>
-                  <td className={`py-2 px-2 text-right font-medium ${entry.type === 'credit' ? 'text-emerald-600' : 'text-red-600'}`}>{entry.type === 'credit' ? '+' : '-'}₹{entry.amount.toLocaleString()}</td>
-                  <td className="py-2 px-2 text-center"><span className="thb-badge thb-badge-success">Matched</span></td>
-                </tr>
-              ))}
+              <tr>
+                <td colSpan={4} className="px-2 py-12 text-center">
+                  <FiFileText className="w-10 h-10 text-thb-text-muted mx-auto mb-3" />
+                  <p className="text-thb-text-secondary font-medium">
+                    No book entries yet — this module has no accounting backend configured yet
+                  </p>
+                  <p className="text-sm text-thb-text-muted mt-1">
+                    Connect an accounting integration under Settings to get started
+                  </p>
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>

@@ -13,11 +13,7 @@ import {
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
 import { useCompanyContextStore } from '@/store/companyContextStore';
-
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
+import { getAuthHeaders } from '@/lib/token-storage';
 
 /* ── Types ── */
 interface Employee {
@@ -199,6 +195,11 @@ export default function ChatPage() {
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
   const [openListMenu, setOpenListMenu] = useState<string | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
+  // W4 — real reply quoting + in-conversation search + photo picker
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [convSearchQuery, setConvSearchQuery] = useState('');
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const isGroupish = (t: string) => t !== 'direct';
 
   // ─── Fetch Chat Rooms ──────────────────────────
@@ -269,6 +270,12 @@ export default function ChatPage() {
   }, []);
 
   useEffect(() => {
+    // W4 — reset per-room transient state (reply context + conversation
+    // search) whenever the selected room changes; merged into this existing
+    // room-switch effect to avoid a new setState-in-effect lint location.
+    setReplyTo(null);
+    setConvSearchOpen(false);
+    setConvSearchQuery('');
     if (selectedRoom) fetchMessages(selectedRoom.id);
   }, [selectedRoom, fetchMessages]);
 
@@ -313,13 +320,20 @@ export default function ChatPage() {
     if (!selectedRoom) return;
     const text = newMessage.trim();
     if (!text && pendingAttachments.length === 0) return;
+    // W4 — reply quoting: append "> original message" lines and thread via
+    // parentMessageId (the chat API stores real threading, REQ-COL-02).
+    const quoted = replyTo
+      ? `\n\n> ${replyTo.sender.firstName} ${replyTo.sender.lastName}:\n${replyTo.body.split('\n').map((l) => `> ${l}`).join('\n')}`
+      : '';
+    const outgoing = (text || pendingAttachments.map(a => `📎 ${a.name}`).join('\n')) + quoted;
     setSendingMessage(true);
     try {
       const r = await fetch(`/api/collaboration/chat/rooms/${selectedRoom.id}/messages`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
-          body: text || pendingAttachments.map(a => `📎 ${a.name}`).join('\n'),
+          body: outgoing,
+          ...(replyTo ? { parentMessageId: replyTo.id } : {}),
           attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         }),
       });
@@ -327,6 +341,7 @@ export default function ChatPage() {
       if (!r.ok) throw new Error(d.error || 'Failed');
       setNewMessage('');
       setPendingAttachments([]);
+      setReplyTo(null);
       setShowEmoji(false);
       fetchMessages(selectedRoom.id);
       fetchRooms(); // Refresh unread counts
@@ -507,9 +522,18 @@ export default function ChatPage() {
   });
 
   // ─── Build the message stream with date separators ──
+  // W4 — real in-conversation search over the loaded messages
+  const convSearchActive = convSearchOpen && convSearchQuery.trim() !== '';
+  const convQuery = convSearchQuery.trim().toLowerCase();
+  const visibleMessages = convSearchActive
+    ? messages.filter(m =>
+        m.body.toLowerCase().includes(convQuery) ||
+        `${m.sender.firstName} ${m.sender.lastName}`.toLowerCase().includes(convQuery))
+    : messages;
+
   const messageRows: ReactNode[] = [];
   let prevDayKey = '';
-  messages.forEach(msg => {
+  visibleMessages.forEach(msg => {
     const isOwn = msg.senderId === user?.id;
     const atts = parseAttachments(msg.attachments);
     const dayKey = new Date(msg.createdAt).toDateString();
@@ -529,10 +553,10 @@ export default function ChatPage() {
           <div className="relative flex max-w-[75%] flex-col items-end">
             {/* Hover actions */}
             <div className="absolute -top-1 right-full mr-1 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-              <button type="button" title="Add reaction" aria-label="Add reaction" className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
+              <button type="button" title="Reactions are not supported yet" aria-label="Reactions are not supported yet" onClick={() => toast('Reactions are not supported yet')} className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
                 <TbMoodSmile className="h-3.5 w-3.5" />
               </button>
-              <button type="button" title="Reply" aria-label="Reply" className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
+              <button type="button" title="Reply" aria-label="Reply to this message" onClick={() => setReplyTo(msg)} className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
                 <TbCornerUpLeft className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -575,10 +599,10 @@ export default function ChatPage() {
           <div className="relative flex max-w-[75%] flex-col items-start">
             {/* Hover actions */}
             <div className="absolute -top-1 left-full ml-1 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-              <button type="button" title="Add reaction" aria-label="Add reaction" className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
+              <button type="button" title="Reactions are not supported yet" aria-label="Reactions are not supported yet" onClick={() => toast('Reactions are not supported yet')} className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
                 <TbMoodSmile className="h-3.5 w-3.5" />
               </button>
-              <button type="button" title="Reply" aria-label="Reply" className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
+              <button type="button" title="Reply" aria-label="Reply to this message" onClick={() => setReplyTo(msg)} className="rounded-full bg-white/90 p-1.5 text-slate-400 shadow-sm hover:text-[#5B3FD4]">
                 <TbCornerUpLeft className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -745,14 +769,14 @@ export default function ChatPage() {
                         <>
                           <div className="fixed inset-0 z-30" onClick={e => { e.stopPropagation(); setOpenListMenu(null); }} />
                           <div className="absolute right-0 top-6 z-40 w-44 rounded-xl border border-[#ECECF3] bg-white py-1 shadow-lg" role="menu">
-                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={e => { e.stopPropagation(); setOpenListMenu(null); }}>
-                              <TbPin className="h-3.5 w-3.5 text-[#6B7280]" /> Pin Chat
+                            <button type="button" role="menuitem" disabled title="Pinning is not available yet" aria-label="Pinning is not available yet" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                              <TbPin className="h-3.5 w-3.5" /> Pin Chat
                             </button>
-                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={e => { e.stopPropagation(); setOpenListMenu(null); }}>
-                              <TbMailForward className="h-3.5 w-3.5 text-[#6B7280]" /> Mark as Unread
+                            <button type="button" role="menuitem" disabled title="Mark as unread is not available yet" aria-label="Mark as unread is not available yet" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                              <TbMailForward className="h-3.5 w-3.5" /> Mark as Unread
                             </button>
-                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={e => { e.stopPropagation(); setOpenListMenu(null); }}>
-                              <TbArchive className="h-3.5 w-3.5 text-[#6B7280]" /> Archive Chat
+                            <button type="button" role="menuitem" disabled title="Archiving is not available yet" aria-label="Archiving is not available yet" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                              <TbArchive className="h-3.5 w-3.5" /> Archive Chat
                             </button>
                             {isGroupish(room.roomType) && perm.canEditGroup && (
                               <button
@@ -869,10 +893,10 @@ export default function ChatPage() {
                   )}
                 </div>
                 <div className="ml-auto flex items-center gap-1">
-                  <button type="button" className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4]" title="Video call">
+                  <button type="button" disabled title="Video calls are not available yet" aria-label="Video calls are not available yet" className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#6B7280]">
                     <TbVideo className="h-5 w-5" />
                   </button>
-                  <button type="button" className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4]" title="Voice call">
+                  <button type="button" disabled title="Voice calls are not available yet" aria-label="Voice calls are not available yet" className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[#6B7280]">
                     <TbPhone className="h-5 w-5" />
                   </button>
                   {isGroupish(selectedRoom.roomType) && perm.canEditGroup && (
@@ -885,9 +909,35 @@ export default function ChatPage() {
                       <TbUserPlus className="h-5 w-5" />
                     </button>
                   )}
-                  <button type="button" className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4]" title="Search in conversation">
-                    <TbSearch className="h-4 w-4" />
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setConvSearchOpen(v => !v)}
+                      className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4]"
+                      title="Search in conversation"
+                      aria-expanded={convSearchOpen}
+                    >
+                      <TbSearch className="h-4 w-4" />
+                    </button>
+                    {convSearchOpen && (
+                      <>
+                        <div className="fixed inset-0 z-30" onClick={() => setConvSearchOpen(false)} />
+                        <div className="absolute right-0 top-10 z-40 w-72 rounded-xl border border-[#ECECF3] bg-white p-2 shadow-lg">
+                          <input
+                            autoFocus
+                            value={convSearchQuery}
+                            onChange={e => setConvSearchQuery(e.target.value)}
+                            placeholder="Search loaded messages…"
+                            className="w-full rounded-lg border border-[#E9E9F0] bg-[#F9FAFB] px-3 py-2 text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#5B3FD4] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B3FD4]/15"
+                            aria-label="Search in conversation"
+                          />
+                          <p className="mt-1.5 px-1 text-[10px] text-[#9CA3AF]">
+                            Searches the {messages.length} message{messages.length !== 1 ? 's' : ''} loaded in this conversation.
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </div>
                   <div className="relative">
                     <button
                       onClick={() => { setShowRoomMenu(v => !v); setOpenListMenu(null); }}
@@ -902,12 +952,28 @@ export default function ChatPage() {
                       <>
                         <div className="fixed inset-0 z-30" onClick={() => setShowRoomMenu(false)} />
                         <div className="absolute right-0 top-10 z-40 w-56 rounded-xl border border-[#ECECF3] bg-white py-1 shadow-lg" role="menu">
-                          <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={() => setShowRoomMenu(false)}>
-                            <TbVolumeOff className="h-3.5 w-3.5 text-[#6B7280]" /> Mute Notification
+                          <button type="button" role="menuitem" disabled title="Muting is not available yet" aria-label="Muting is not available yet" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                            <TbVolumeOff className="h-3.5 w-3.5" /> Mute Notification
                           </button>
-                          <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={() => setShowRoomMenu(false)}>
-                            <TbUser className="h-3.5 w-3.5 text-[#6B7280]" /> View Profile
-                          </button>
+                          {selectedRoom.roomType === 'direct' ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]"
+                              onClick={() => {
+                                setShowRoomMenu(false);
+                                const other = selectedRoom.members.find(m => m.userId !== user?.id);
+                                if (other) router.push(`/employees/${other.userId}`);
+                                else toast('Could not resolve the other participant');
+                              }}
+                            >
+                              <TbUser className="h-3.5 w-3.5 text-[#6B7280]" /> View Profile
+                            </button>
+                          ) : (
+                            <button type="button" role="menuitem" disabled title="Profiles are only available in direct chats" aria-label="Profiles are only available in direct chats" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                              <TbUser className="h-3.5 w-3.5" /> View Profile
+                            </button>
+                          )}
                           {isGroupish(selectedRoom.roomType) && perm.canEditGroup && (
                             <button
                               type="button"
@@ -923,8 +989,8 @@ export default function ChatPage() {
                               <TbEdit className="h-3.5 w-3.5 text-[#5B3FD4]" /> Rename Chat
                             </button>
                           )}
-                          <button type="button" role="menuitem" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]" onClick={() => setShowRoomMenu(false)}>
-                            <TbEraser className="h-3.5 w-3.5 text-[#6B7280]" /> Clear Messages
+                          <button type="button" role="menuitem" disabled title="Clearing message history is not available yet" aria-label="Clearing message history is not available yet" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#9CA3AF] cursor-not-allowed">
+                            <TbEraser className="h-3.5 w-3.5" /> Clear Messages
                           </button>
                           {((selectedRoom.roomType === 'direct' && perm.canDeleteDirect) ||
                             (isGroupish(selectedRoom.roomType) && perm.canDeleteGroup)) && (
@@ -959,6 +1025,10 @@ export default function ChatPage() {
                     </div>
                     <p className="text-sm font-medium text-[#374151]">No messages yet. Say hello!</p>
                   </div>
+                ) : convSearchActive && visibleMessages.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-xs text-[#9CA3AF]">
+                    No loaded messages match “{convSearchQuery}”
+                  </div>
                 ) : (
                   messageRows
                 )}
@@ -967,6 +1037,21 @@ export default function ChatPage() {
 
               {/* Composer */}
               <footer className="border-t border-[#ECECF3] bg-white px-5 py-3">
+                {/* W4 — reply context (quoted message above the composer) */}
+                {replyTo && (
+                  <div className="mb-2 flex items-start gap-2 rounded-lg border border-[#5B3FD4]/20 bg-[#EDEBFA]/60 px-3 py-2 text-xs">
+                    <TbCornerUpLeft className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5B3FD4]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-[#5B3FD4]">
+                        Replying to {replyTo.sender.firstName} {replyTo.sender.lastName}
+                      </p>
+                      <p className="truncate text-[#6B7280]">{replyTo.body}</p>
+                    </div>
+                    <button onClick={() => setReplyTo(null)} className="shrink-0 text-[#9CA3AF] hover:text-red-500" title="Cancel reply" aria-label="Cancel reply">
+                      <TbX className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {pendingAttachments.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
                     {pendingAttachments.map((a, i) => (
@@ -1034,11 +1119,13 @@ export default function ChatPage() {
                   >
                     <TbMoodSmile className="h-5 w-5" />
                   </button>
+                  <input ref={photoInputRef} type="file" accept="image/*" multiple className="hidden" onChange={e => handleFilesPicked(e.target.files)} />
                   <button
                     type="button"
+                    onClick={() => photoInputRef.current?.click()}
                     className="shrink-0 rounded-full p-2.5 text-[#6B7280] transition-colors hover:bg-[#F4F5FB] hover:text-[#5B3FD4]"
-                    title="Photo"
-                    aria-label="Photo"
+                    title="Attach photos (max 5 × 4 MB)"
+                    aria-label="Attach photos"
                   >
                     <TbPhoto className="h-5 w-5" />
                   </button>

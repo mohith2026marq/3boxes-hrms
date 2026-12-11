@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb } from '@/lib/tenant-db';
+import { requireHrUser } from '@/lib/ai-interview-auth';
 
-// POST /api/ai-interview/evaluate — Evaluate a completed session
+// POST /api/ai-interview/evaluate — Evaluate a completed session (HR only)
 export async function POST(req: NextRequest) {
+  const denied = await requireHrUser(req);
+  if (denied) return denied;
   const db = await getDb(req);
   try {
     const body = await req.json();
@@ -96,30 +99,22 @@ Be objective and fair. Return ONLY the JSON.`;
 
       return NextResponse.json({ data: updatedSession });
     } catch (aiError) {
-      console.error('AI evaluation failed, using fallback:', aiError);
+      console.error('AI evaluation failed — no scores persisted:', aiError);
 
-      // Fallback scoring
+      // AI provider unavailable: do NOT persist fabricated numbers. Only the
+      // engagement statistics (which are real) and a manual-review flag are
+      // saved, so no one downstream mistakes them for AI scores.
       const avgLen = responses.reduce((s, r) => s + (r.responseText?.length || 0), 0) / responses.length;
-      const base = Math.min(90, 45 + Math.floor(avgLen / 8));
-      const rand = (offset: number) => clamp(base + Math.floor(Math.random() * offset) - Math.floor(offset / 2));
 
       const updatedSession = await db.interviewSession.update({
         where: { id: sessionId },
         data: {
-          communicationScore: rand(15),
-          grammarScore: rand(15),
-          fluencyScore: rand(15),
-          comprehensionScore: rand(12),
-          vocabularyScore: rand(15),
-          cognitiveScore: rand(20),
-          skillMatchScore: rand(12),
-          overallScore: base,
-          aiSummary: `Candidate completed the ${session.set.roleTitle} interview with ${responses.length} responses. Response detail level: ${avgLen > 200 ? 'thorough' : avgLen > 100 ? 'moderate' : 'brief'}. Overall engagement appears ${base >= 70 ? 'strong' : base >= 55 ? 'adequate' : 'limited'}.`,
-          aiRecommendation: base >= 80 ? 'strong_hire' : base >= 65 ? 'hire' : base >= 50 ? 'not_enough_evidence' : 'no_hire',
+          aiSummary: `AI evaluation is temporarily unavailable. ${responses.length} responses recorded (average length ${Math.round(avgLen)} characters). Scores have intentionally not been generated — please review the transcript and evaluate manually.`,
+          aiRecommendation: 'not_enough_evidence',
         },
       });
 
-      return NextResponse.json({ data: updatedSession, fallback: true });
+      return NextResponse.json({ data: updatedSession, fallback: true, message: 'AI evaluation unavailable — no scores were generated. Review manually.' });
     }
   } catch (error: unknown) {
     console.error('Evaluate POST error:', error);

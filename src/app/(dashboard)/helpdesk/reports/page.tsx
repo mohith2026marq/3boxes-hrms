@@ -3,11 +3,8 @@
 import { useState, useEffect } from 'react';
 import { FiDownload, FiHelpCircle, FiClock, FiBarChart2, FiCheckCircle, FiAlertCircle, FiUser } from 'react-icons/fi';
 import toast from 'react-hot-toast';
-
-function getAuthHeaders() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('tb_token') : null;
-  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
+import { useCompanyContextStore } from '@/store/companyContextStore';
+import { getAuthHeaders } from '@/lib/token-storage';
 
 type ReportType = 'ticket-summary' | 'sla-compliance' | 'agent-performance' | 'csat-scores';
 
@@ -18,10 +15,18 @@ const reports: { key: ReportType; label: string; icon: React.ReactNode; desc: st
   { key: 'csat-scores', label: 'CSAT Scores', icon: <FiBarChart2 className="w-5 h-5" />, desc: 'Customer satisfaction scores' },
 ];
 
+// CSV cell escaping per RFC 4180 (quote-doubling + wrapping)
+function csvEscape(value: unknown): string {
+  const s = String(value ?? '');
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
 export default function HelpdeskReportsPage() {
+  const effectiveCompanyId = useCompanyContextStore((s) => s.effectiveCompanyId);
   const [activeReport, setActiveReport] = useState<ReportType>('ticket-summary');
   const [loading, setLoading] = useState(true);
   const [reportData, setReportData] = useState<any>(null);
+  const [exporting, setExporting] = useState(false);
 
   const fetchReport = async (type: ReportType) => {
     setLoading(true);
@@ -39,6 +44,49 @@ export default function HelpdeskReportsPage() {
   };
 
   useEffect(() => { fetchReport(activeReport); }, [activeReport]);
+
+  /* ── W4 — REAL ticket-list CSV export (no more fake "exported" toast) ──
+   * Fetches the live ticket list from /api/tickets (the same source the
+   * Helpdesk page renders) and downloads it client-side as a CSV Blob. */
+  const handleExportReport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const cid = effectiveCompanyId();
+      const res = await fetch(`/api/tickets?${cid ? `companyId=${cid}&` : ''}limit=200`, { headers: getAuthHeaders() });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || `Failed to load tickets (HTTP ${res.status})`);
+      const tickets = Array.isArray(d) ? d : (d.tickets || []);
+      if (tickets.length === 0) {
+        toast('No tickets to export yet');
+        return;
+      }
+      const header = ['ID', 'Subject', 'Requester', 'Priority', 'Status', 'Created'];
+      const rows = tickets.map((t: Record<string, unknown>) => [
+        (t.ticketId as string) || (t.id as string) || '',
+        (t.subject as string) || '',
+        (t.requesterName as string) || '',
+        (t.priority as string) || '',
+        (t.status as string) || '',
+        (t.createdAt as string) || '',
+      ]);
+      const csv = [header.join(','), ...rows.map((r: unknown[]) => r.map(csvEscape).join(','))].join('\r\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `helpdesk-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${tickets.length} ticket${tickets.length !== 1 ? 's' : ''} as CSV`);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Failed to export tickets');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const renderTicketSummary = () => {
     if (!reportData) return null;
@@ -284,10 +332,12 @@ export default function HelpdeskReportsPage() {
           <p className="text-sm text-thb-text-secondary mt-1">Generate and export helpdesk analytics</p>
         </div>
         <button
-          onClick={() => toast.success('Report exported successfully')}
-          className="flex items-center gap-2 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium"
+          onClick={handleExportReport}
+          disabled={exporting}
+          className="flex items-center gap-2 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          title="Exports the current ticket list as CSV"
         >
-          <FiDownload className="w-4 h-4" /> Export Report
+          <FiDownload className="w-4 h-4" /> {exporting ? 'Exporting…' : 'Export Report'}
         </button>
       </div>
 

@@ -54,7 +54,7 @@ export default function BurnoutPage() {
   const runAnalysis = async () => {
     setRunning(true);
     try {
-      const r = await fetch('/api/attendance/burnout/run', { method: 'POST', headers: getAuthHeaders() });
+      const r = await fetch('/api/attendance/burnout', { method: 'POST', headers: getAuthHeaders() });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Failed');
       toast.success(`Generated ${d.generated || 0} new burnout flags`);

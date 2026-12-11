@@ -365,7 +365,7 @@ export default function PayrollSettingsPage() {
       </div>
 
       {/* General Payroll Settings (migrated from /settings > Payroll tab) */}
-      <ModuleSettingsPanel sections={payrollSections} />
+      <ModuleSettingsPanel sections={payrollSections} category="payroll" />
 
       {/* Cross-link to Salary Structure settings (separate page) */}
       <div className="thb-card p-5">

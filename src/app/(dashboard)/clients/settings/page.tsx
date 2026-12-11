@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FiSettings, FiRefreshCw, FiSave } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
+import { loadModuleSettings, saveModuleSettings } from '@/lib/module-settings';
 
 export default function ExternalSettingsPage() {
   const { user } = useAuthStore();
@@ -27,13 +28,35 @@ export default function ExternalSettingsPage() {
     toast.success('Settings refreshed to defaults');
   };
 
+  /* Load persisted values (category 'clients') on mount */
+  useEffect(() => {
+    let cancelled = false;
+    loadModuleSettings('clients')
+      .then((values) => {
+        if (cancelled) return;
+        if ('autoCreateSOW' in values) setAutoCreateSOW(values.autoCreateSOW === 'true');
+        if ('clientPortalAccess' in values) setClientPortalAccess(values.clientPortalAccess === 'true');
+        if ('onboardingApproval' in values) setOnboardingApproval(values.onboardingApproval === 'true');
+        if ('autoComplianceCheck' in values) setAutoComplianceCheck(values.autoComplianceCheck === 'true');
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to load settings');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      await new Promise((r) => setTimeout(r, 800));
+      await saveModuleSettings('clients', {
+        autoCreateSOW,
+        clientPortalAccess,
+        onboardingApproval,
+        autoComplianceCheck,
+      });
       toast.success('External settings saved successfully');
-    } catch {
-      toast.error('Failed to save settings');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }

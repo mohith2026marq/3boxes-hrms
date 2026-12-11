@@ -356,6 +356,9 @@ function BookMeetingRoom() {
             <input type="checkbox" checked={bkInvite} onChange={(e) => setBkInvite(e.target.checked)} />
             Send meeting invitation to attendees
           </label>
+          <span className="hint" style={{ display: 'block', marginLeft: 24, fontSize: 10.5 }}>
+            The invitation preference is saved with the booking. External calendar/email delivery (Google / Outlook / SMTP sync) is not yet configured for this workspace — enable it under Settings → Integrations.
+          </span>
           <div style={{ display: 'flex', gap: 10, marginTop: 14, alignItems: 'center' }}>
             <button className="btn primary" onClick={confirm} disabled={!selRoom}>
               <Check size={13} /> {editing ? 'Update Booking' : 'Confirm Booking'}
@@ -401,7 +404,7 @@ function BookMeetingRoom() {
           )}
           <div style={{ background: '#eef2ff', borderRadius: 10, padding: '9px 11px', fontSize: 11, color: '#4f46e5', marginTop: 12, display: 'flex', gap: 8 }}>
             <Info size={13} style={{ flex: 'none', marginTop: 1 }} />
-            {bkInvite ? 'A calendar invite will be sent to all attendees.' : 'No calendar invite will be sent for this booking.'}
+            {bkInvite ? 'Invitation preference saved on the booking — external calendar sync not yet configured.' : 'No calendar invite will be sent for this booking.'}
           </div>
         </div>
       </div>

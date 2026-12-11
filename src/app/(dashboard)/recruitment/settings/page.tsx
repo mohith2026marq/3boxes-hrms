@@ -130,7 +130,7 @@ export default function RecruitmentSettingsPage() {
           </div>
         </div>
         {/* General Recruitment Settings — migrated from /settings > Recruitment tab in Task 56 */}
-        <ModuleSettingsPanel sections={recruitmentSections} />
+        <ModuleSettingsPanel sections={recruitmentSections} category="recruitment" />
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {Array.from({ length: 2 }).map((_, i) => (
             <div key={i} className="thb-card p-6 animate-pulse space-y-4">
@@ -181,7 +181,7 @@ export default function RecruitmentSettingsPage() {
       </div>
 
       {/* General Recruitment Settings — migrated from /settings > Recruitment tab in Task 56 */}
-      <ModuleSettingsPanel sections={recruitmentSections} />
+      <ModuleSettingsPanel sections={recruitmentSections} category="recruitment" />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Job Posting Defaults */}
