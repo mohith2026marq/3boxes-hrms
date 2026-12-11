@@ -4,11 +4,12 @@
  * One implementation, two usages; validation identical everywhere.
  * ======================================================================= */
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, Clock3, Link2, Copy, FilePlus2, Users2, Building2, DoorOpen, Search, X } from 'lucide-react';
-import type { Attachment, AttachmentKind, Employee, ID, MeetingInput, MeetingType } from '@/lib/meetings/types';
+import { CalendarDays, Clock3, Link2, Copy, Users2, Building2, DoorOpen, Search, X } from 'lucide-react';
+import type { Attachment, Employee, ID, MeetingInput, MeetingType } from '@/lib/meetings/types';
 import type { Database } from '@/lib/meetings/types';
 import { fromMin, toMin, fmtTime, addDaysISO, todayYMD, roomConflict } from '@/lib/meetings/utils';
 import { Avatar } from './ui';
+import AttachmentPicker from './AttachmentPicker';
 
 const DURATIONS = [15, 30, 45, 60, 90, 120, 180, 240];
 const TIME_SLOTS: string[] = (() => {
@@ -162,15 +163,6 @@ export default function MeetingForm({
   const toggleParticipant = (id: ID) => {
     const has = f.participantIds.includes(id);
     set({ participantIds: has ? f.participantIds.filter((p) => p !== id) : [...f.participantIds, id] });
-  };
-
-  const addAttachment = () => {
-    const name = window.prompt('Attachment file name (e.g. Report.pdf, Slides.pptx)')?.trim();
-    if (!name) return;
-    const ext = name.split('.').pop()?.toLowerCase() ?? '';
-    const kind: AttachmentKind = (['pdf', 'pptx', 'docx', 'xlsx'] as AttachmentKind[]).includes(ext as AttachmentKind) ? (ext as AttachmentKind) : 'other';
-    const size = `${(0.5 + Math.random() * 3).toFixed(1)} MB`;
-    set({ attachments: [...f.attachments, { name, size, kind }] });
   };
 
   const copyLink = async () => {
@@ -453,22 +445,12 @@ export default function MeetingForm({
           </div>
           <div className="field">
             <label>Attachments</label>
-            <button type="button" className="btn ghost sm" onClick={addAttachment} style={{ width: '100%', height: 38 }}>
-              <FilePlus2 size={13} /> Add Attachment
-            </button>
-            {f.attachments.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                {f.attachments.map((a, i) => (
-                  <span key={a.name + i} className="attendee">
-                    {a.name}
-                    <small style={{ color: 'var(--faint)', fontWeight: 500 }}>{a.size}</small>
-                    <button onClick={() => set({ attachments: f.attachments.filter((_, j) => j !== i) })}>
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+            <AttachmentPicker
+              value={f.attachments}
+              onChange={(next) => set({ attachments: next })}
+              context={{ meetingId: undefined }}
+              compact={compact}
+            />
           </div>
         </div>
         <div className="field" style={{ marginTop: 12 }}>

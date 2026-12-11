@@ -6,7 +6,7 @@
  * ======================================================================= */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { store } from '@/lib/meetings/store';
-import type { Database, MeetingInput, BookingInput, MinutesInput, ActionItemInput, Meeting, RoomBooking, Minutes, ActionItem } from '@/lib/meetings/types';
+import type { Database, MeetingInput, BookingInput, MinutesInput, ActionItemInput, Meeting, RoomBooking, Minutes, ActionItem, Attachment } from '@/lib/meetings/types';
 
 export interface Toast {
   id: number;
@@ -37,6 +37,9 @@ interface Ctx {
     setActionStatus: (id: string, s: ActionItem['status']) => void;
     deleteActionItem: (id: string) => void;
     resetDemoData: () => void;
+    uploadAttachment: (file: File, ctx: { meetingId?: string; minutesId?: string }, onProgress?: (pct: number) => void) => Promise<Attachment>;
+    deleteAttachmentFile: (att: Attachment) => void;
+    getAttachmentBlob: (att: Attachment) => Promise<Blob>;
   };
 }
 
@@ -91,6 +94,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       setActionStatus: (id, s) => wrap(() => store.setActionStatus(id, s), 'Status updated'),
       deleteActionItem: (id) => wrap(() => store.deleteActionItem(id), 'Action item deleted'),
       resetDemoData: () => wrap(() => store.reset(), 'Demo data reset'),
+      uploadAttachment: (file, ctx, onProgress) => store.uploadAttachment(file, ctx, onProgress),
+      deleteAttachmentFile: (att) => { if (att.id) store.deleteAttachmentFile(att.id); },
+      getAttachmentBlob: (att) => store.getAttachmentBlob(att),
     }),
     [wrap]
   );

@@ -26,10 +26,18 @@ export interface Employee {
 }
 
 export interface Attachment {
+  id?: ID;             // storage id once persisted (real uploaded file)
   name: string;
-  size: string;
+  size: string;        // human-readable size, e.g. "1.2 MB"
+  sizeBytes?: number;  // exact byte length
   kind: AttachmentKind;
+  mime?: string;      // e.g. "application/pdf"
+  url?: string;       // download endpoint (server-stored files)
+  stored?: boolean;    // true once the file content is actually persisted
 }
+
+/* Attachments produced by the prototype seed only carry display metadata —
+ * they have no stored file content (no id/url). */
 
 export interface AttendanceRecord {
   employeeId: ID;

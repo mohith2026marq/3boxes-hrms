@@ -82,7 +82,7 @@ function AllMeetings() {
             </svg>
             <input placeholder="Search meetings…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
-          <div className="inp fixed" style={{ minWidth: 120 }}>
+          <div className="inp inp-fixed" style={{ minWidth: 120 }}>
             <select value={status} onChange={(e) => setStatus(e.target.value as MeetingStatus | 'all')}>
               {STATUS.map((s) => (
                 <option key={s} value={s}>
@@ -91,7 +91,7 @@ function AllMeetings() {
               ))}
             </select>
           </div>
-          <div className="inp fixed" style={{ minWidth: 120 }}>
+          <div className="inp inp-fixed" style={{ minWidth: 120 }}>
             <select value={type} onChange={(e) => setType(e.target.value as MeetingType | 'all')}>
               {TYPES.map((t) => (
                 <option key={t} value={t}>
@@ -111,11 +111,11 @@ function AllMeetings() {
         </div>
         {showFilters && (
           <div style={{ display: 'flex', gap: 9, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div className="inp fixed" style={{ minWidth: 150 }}>
+            <div className="inp inp-fixed" style={{ minWidth: 150 }}>
               <span style={{ fontSize: 10.5, color: 'var(--faint)', fontWeight: 700 }}>From</span>
               <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
             </div>
-            <div className="inp fixed" style={{ minWidth: 150 }}>
+            <div className="inp inp-fixed" style={{ minWidth: 150 }}>
               <span style={{ fontSize: 10.5, color: 'var(--faint)', fontWeight: 700 }}>To</span>
               <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
             </div>

@@ -9,9 +9,57 @@
 import type { Database, Meeting, MeetingInput, RoomBooking, BookingInput, Minutes, MinutesInput, ActionItem, ActionItemInput, ID } from './types';
 import { ConflictError } from './types';
 import { buildSeedDatabase } from './seed';
-import { overlaps, roomConflict, uid, nowStamp, toMin, periodRange, inPeriod } from './utils';
+import { overlaps, roomConflict, uid, nowStamp, toMin, periodRange, inPeriod, fmtBytes, extKind } from './utils';
+import type { Attachment } from './types';
 
 const STORAGE_KEY = '3boxes-hrms-meetings-v1';
+const FILE_STORE_KEY = '3boxes-hrms-meetings-files-v1';
+
+/* Local file storage limits (localStorage-backed prototype mode). The
+ * server-backed mode raises these via the API (10 MB per file). */
+export const LOCAL_FILE_MAX_BYTES = 2 * 1024 * 1024;   // 2 MB per file
+export const LOCAL_STORE_MAX_BYTES = 4 * 1024 * 1024;  // 4 MB total stored
+
+interface StoredFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  dataUrl: string; // actual file content, base64
+}
+
+function readFileAsDataUrl(file: File, onProgress?: (pct: number) => void): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) onProgress(Math.round((ev.loaded / ev.total) * 70));
+    };
+    reader.onerror = () => reject(new Error(`Could not read “${file.name}”.`));
+    reader.onload = () => {
+      if (onProgress) onProgress(80);
+      resolve(String(reader.result));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadFileStore(): Record<string, StoredFile> {
+  if (typeof window === 'undefined') return {};
+  try {
+    return JSON.parse(window.localStorage.getItem(FILE_STORE_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveFileStore(files: Record<string, StoredFile>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FILE_STORE_KEY, JSON.stringify(files));
+  } catch {
+    /* quota exceeded — surfaced through upload errors instead */
+  }
+}
 
 type Listener = () => void;
 
@@ -287,6 +335,69 @@ class MeetingsStore {
     db.actionItems = db.actionItems.filter((a) => a.id !== id);
     this.persist();
     this.emit();
+  }
+
+  /* ---------------------------- attachments ----------------------------- */
+
+  /** Store a real uploaded file (prototype mode: file content is persisted in
+   *  localStorage as a data URL; the returned Attachment references it by id). */
+  async uploadAttachment(
+    file: File,
+    _ctx: { meetingId?: ID; minutesId?: ID } = {},
+    onProgress?: (pct: number) => void
+  ): Promise<Attachment> {
+    if (file.size === 0) throw new ConflictError(`“${file.name}” is empty.`);
+    if (file.size > LOCAL_FILE_MAX_BYTES) {
+      throw new ConflictError(`“${file.name}” is ${fmtBytes(file.size)} — the local prototype storage limit is 2 MB per file. Sign in to upload files up to 10 MB.`);
+    }
+    const files = loadFileStore();
+    const used = Object.values(files).reduce((n, f) => n + f.size, 0);
+    if (used + file.size > LOCAL_STORE_MAX_BYTES) {
+      throw new ConflictError('Local attachment storage is full (4 MB). Remove older attachments, or sign in so files are stored on the server.');
+    }
+    const dataUrl = await readFileAsDataUrl(file, onProgress);
+    const id = uid('file');
+    files[id] = { id, name: file.name, mime: file.type || 'application/octet-stream', size: file.size, dataUrl };
+    saveFileStore(files);
+    if (onProgress) onProgress(100);
+    return {
+      id,
+      name: file.name,
+      size: fmtBytes(file.size),
+      sizeBytes: file.size,
+      kind: extKind(file.name),
+      mime: file.type || 'application/octet-stream',
+      url: `local:${id}`,
+      stored: true,
+    };
+  }
+
+  /** Remove stored file content for an attachment (metadata removal is the
+   *  caller's job — the owning meeting/minutes record). */
+  deleteAttachmentFile(id: ID): void {
+    if (typeof window === 'undefined' || !id) return;
+    const files = loadFileStore();
+    if (files[id]) {
+      delete files[id];
+      saveFileStore(files);
+    }
+  }
+
+  /** Fetch the actual stored bytes for download. */
+  async getAttachmentBlob(att: Attachment): Promise<Blob> {
+    if (att.url?.startsWith('local:') && typeof window !== 'undefined') {
+      const files = loadFileStore();
+      const rec = files[att.url.slice(6)];
+      if (!rec) throw new ConflictError(`The stored file for “${att.name}” is no longer available in this browser.`);
+      const res = await fetch(rec.dataUrl);
+      return res.blob();
+    }
+    if (att.url && !att.url.startsWith('local:')) {
+      const res = await fetch(att.url, { credentials: 'include' });
+      if (!res.ok) throw new ConflictError(`Could not download “${att.name}” (${res.status}).`);
+      return res.blob();
+    }
+    throw new ConflictError(`“${att.name}” is a prototype placeholder — no file was uploaded for it.`);
   }
 }
 

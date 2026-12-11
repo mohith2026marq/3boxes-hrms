@@ -206,7 +206,7 @@ function BookMeetingRoom() {
             </div>
           </div>
 
-          <div style={{ display: grid ? 'grid' : 'flex', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', flexDirection: grid ? undefined : 'column', gap: 14, marginTop: 12 }}>
+          <div style={{ display: grid ? 'grid' : 'flex', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', flexDirection: grid ? undefined : 'column', gap: 14, marginTop: 12, alignItems: 'stretch' }}>
             {filteredRooms.map((r) => {
               const busy = roomState(r);
               const selected = selRoom === r.id;
@@ -219,9 +219,11 @@ function BookMeetingRoom() {
                     overflow: 'hidden',
                     background: '#fff',
                     boxShadow: 'var(--shadow)',
+                    display: 'flex',
+                    flexDirection: 'column',
                   }}
                 >
-                  <div style={{ position: 'relative' }}>
+                  <div style={{ position: 'relative', flex: 'none' }}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={r.image} alt={r.name} style={{ width: '100%', height: 130, objectFit: 'cover', display: 'block' }} />
                     <span
@@ -236,7 +238,7 @@ function BookMeetingRoom() {
                       {busy ? 'Currently Booked' : 'Available'}
                     </span>
                   </div>
-                  <div style={{ padding: 12 }}>
+                  <div style={{ padding: 12, display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 800 }}>{r.name}</div>
                     <div style={{ margin: '7px 0', fontSize: 11, color: 'var(--muted)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -248,10 +250,10 @@ function BookMeetingRoom() {
                         </span>
                       ))}
                     </div>
-                    <div style={{ background: '#f6f7f9', borderRadius: 9, padding: '7px 9px', fontSize: 10.5, color: 'var(--muted)' }}>{r.description}</div>
+                    <div style={{ background: '#f6f7f9', borderRadius: 9, padding: '7px 9px', fontSize: 10.5, color: 'var(--muted)', minHeight: 34, display: 'flex', alignItems: 'center' }}>{r.description}</div>
                     <button
                       className={busy ? 'btn ghost' : 'btn primary'}
-                      style={{ width: '100%', marginTop: 10 }}
+                      style={{ width: '100%', marginTop: 'auto', height: 38, paddingTop: 0, paddingBottom: 0 }}
                       disabled={!!busy}
                       onClick={() => {
                         setSelRoom(r.id);

@@ -10,7 +10,8 @@ import { useApp } from '@/components/meetings/DataProvider';
 import type { Minutes } from '@/lib/meetings/types';
 import PageBanner from '@/components/meetings/PageBanner';
 import { Avatar, MeetingBadge, Modal, Empty } from '@/components/meetings/ui';
-import { fmtDate, fmtRange, durationLabel, downloadFile, todayYMD } from '@/lib/meetings/utils';
+import AttachmentPicker from '@/components/meetings/AttachmentPicker';
+import { fmtDate, fmtRange, durationLabel, downloadFile, downloadBlob, todayYMD } from '@/lib/meetings/utils';
 
 type Tab = 'minutes' | 'attendees' | 'actions' | 'attachments';
 
@@ -109,7 +110,7 @@ function MeetingMinutes() {
             Team Meetings
           </button>
           <span className="spacer" style={{ marginLeft: 'auto' }} />
-          <div className="inp fixed" style={{ height: 32, minWidth: 210 }}>
+          <div className="inp inp-fixed" style={{ height: 32, width: 210, flex: 'none' }}>
             <Search size={13} />
             <input placeholder="Search meeting…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
@@ -371,23 +372,29 @@ function MeetingMinutes() {
             {tab === 'attachments' && (
               <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 9 }}>
                 {selected.min.attachments.map((a) => (
-                  <div key={a.name} className={`att ${a.kind}`}>
+                  <div key={(a.id ?? a.name)} className={`att ${a.kind}`}>
                     <span className="ic">
                       <Paperclip size={15} />
                     </span>
                     <span className="nm">
                       {a.name}
-                      <small>{a.size}</small>
+                      <small>
+                        {a.size}
+                        {a.mime ? ` · ${a.mime}` : ''}
+                        {a.stored ? ' · stored' : ' · prototype placeholder'}
+                      </small>
                     </span>
                     <button
                       className="dl"
-                      title="Download attachment"
-                      onClick={() => {
-                        downloadFile(
-                          a.name.replace(/\.[a-z]+$/, '') + '_prototype.txt',
-                          `3Boxes HRMS prototype — sample attachment placeholder for "${a.name}".\nReal file storage is connected in the full product.`
-                        );
-                        toast('Attachment placeholder downloaded', 'info');
+                      title={a.stored ? 'Download attachment' : 'Prototype seed attachment — no file was uploaded for it'}
+                      onClick={async () => {
+                        try {
+                          const blob = await actions.getAttachmentBlob(a);
+                          downloadBlob(a.name, blob);
+                          toast(`“${a.name}” downloaded.`, 'success');
+                        } catch (err) {
+                          toast(err instanceof Error ? err.message : 'Download failed.', 'error');
+                        }
                       }}
                     >
                       <Download size={14} />
@@ -472,13 +479,13 @@ function MeetingMinutes() {
               </div>
               <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {selected.min.attachments.map((a) => (
-                  <div key={a.name} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
+                  <div key={(a.id ?? a.name)} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
                     <span className={`att ${a.kind}`} style={{ padding: '5px 8px' }}>
                       <span className="ic">
                         <Paperclip size={13} />
                       </span>
                       <span className="nm">
-                        {a.name} <small>{a.size}</small>
+                        {a.name} <small>{a.size}{a.stored ? ' · stored' : ' · placeholder'}</small>
                       </span>
                     </span>
                   </div>
@@ -544,14 +551,6 @@ function MinutesEditor({
     }
   };
 
-  const addAtt = () => {
-    const name = window.prompt('Attachment file name (e.g. Report.pdf)')?.trim();
-    if (!name) return;
-    const ext = name.split('.').pop()?.toLowerCase() ?? '';
-    const kind = (['pdf', 'pptx', 'docx', 'xlsx'] as const).includes(ext as never) ? (ext as 'pdf' | 'pptx' | 'docx' | 'xlsx') : 'other';
-    setAtts([...atts, { name, size: `${(0.5 + Math.random() * 3).toFixed(1)} MB`, kind }]);
-  };
-
   return (
     <Modal
       wide
@@ -610,19 +609,12 @@ function MinutesEditor({
       </div>
       <div className="field">
         <label>Attachments</label>
-        <button className="btn ghost sm" type="button" onClick={addAtt} style={{ width: '100%' }}>
-          <Plus size={12} /> Add attachment
-        </button>
-        {atts.length > 0 && (
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-            {atts.map((a, i) => (
-              <span key={a.name + i} className="attendee">
-                {a.name}
-                <button onClick={() => setAtts(atts.filter((_, j) => j !== i))}>×</button>
-              </span>
-            ))}
-          </div>
-        )}
+        <AttachmentPicker
+          value={atts}
+          onChange={setAtts}
+          context={initial ? { minutesId: initial.id, meetingId: initial.meetingId } : { meetingId: meetingId || undefined }}
+          compact
+        />
       </div>
     </Modal>
   );

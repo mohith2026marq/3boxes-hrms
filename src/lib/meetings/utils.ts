@@ -1,7 +1,7 @@
 /* =========================================================================
  * 3Boxes HRMS — Meetings Module · date/time helpers & conflict logic
  * ======================================================================= */
-import type { Meeting, RoomBooking, MeetingStatus } from './types';
+import type { Meeting, RoomBooking, MeetingStatus, AttachmentKind } from './types';
 
 /* ------------------------------ date helpers ---------------------------- */
 
@@ -211,3 +211,33 @@ export function downloadFile(filename: string, content: string, mime = 'text/pla
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
+
+export function downloadBlob(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* ------------------------- attachment file helpers ----------------------- */
+
+/** Bytes -> human readable size ("734 KB", "1.8 MB"). */
+export function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Extension ('pdf', 'pptx', …) or 'other' for unknown types. */
+export function extKind(name: string): AttachmentKind {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (['pdf', 'pptx', 'docx', 'xlsx'].includes(ext)) return ext as AttachmentKind;
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'image';
+  return 'other';
+}
+
+export const ATTACHMENT_ACCEPT = '.pdf,.pptx,.ppt,.docx,.doc,.xlsx,.xls,.csv,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.zip';

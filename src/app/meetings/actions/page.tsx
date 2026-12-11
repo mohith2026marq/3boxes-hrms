@@ -155,7 +155,7 @@ function TrackActionItems() {
                 </svg>
                 <input placeholder="Search action items…" value={q} onChange={(e) => setQ(e.target.value)} />
               </div>
-              <div className="inp fixed" style={{ minWidth: 130 }}>
+              <div className="inp inp-fixed" style={{ minWidth: 130 }}>
                 <select value={emp} onChange={(e) => setEmp(e.target.value)}>
                   <option value="all">All Employees</option>
                   {db.employees.map((e) => (
@@ -165,7 +165,7 @@ function TrackActionItems() {
                   ))}
                 </select>
               </div>
-              <div className="inp fixed" style={{ minWidth: 125 }}>
+              <div className="inp inp-fixed" style={{ minWidth: 125 }}>
                 <select value={dept} onChange={(e) => setDept(e.target.value)}>
                   <option value="all">All Departments</option>
                   {Array.from(new Set(db.actionItems.map((a) => a.department))).map((d) => (
@@ -173,7 +173,7 @@ function TrackActionItems() {
                   ))}
                 </select>
               </div>
-              <div className="inp fixed" style={{ minWidth: 115 }}>
+              <div className="inp inp-fixed" style={{ minWidth: 115 }}>
                 <select value={prio} onChange={(e) => setPrio(e.target.value)}>
                   <option value="all">All Priorities</option>
                   <option value="high">High</option>

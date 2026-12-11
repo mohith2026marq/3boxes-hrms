@@ -76,12 +76,12 @@ function AllRooms() {
         onButtonClick={() => router.push('/meetings/book-room')}
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(250px,1fr))', gap: 14 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(250px,1fr))', gap: 14, alignItems: 'stretch' }}>
         {db.rooms.map((r) => {
           const busy = roomConflict(r.id, { date: today, startTime: '00:00', endTime: '23:59' }, db.meetings, db.bookings);
           return (
-            <div key={r.id} className="card" style={{ overflow: 'hidden' }}>
-              <div style={{ position: 'relative' }}>
+            <div key={r.id} className="card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+              <div style={{ position: 'relative', flex: 'none' }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={r.image} alt={r.name} style={{ width: '100%', height: 130, objectFit: 'cover', display: 'block' }} />
                 <span className="bdg" style={{ position: 'absolute', top: 8, right: 8, background: '#fff', color: busy ? '#ea8b0b' : 'var(--green-deep)', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -89,7 +89,7 @@ function AllRooms() {
                   {busy ? 'Busy Today' : 'Available Today'}
                 </span>
               </div>
-              <div style={{ padding: 12 }}>
+              <div style={{ padding: 12, display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13, fontWeight: 800 }}>{r.name}</div>
                 <div style={{ margin: '7px 0', fontSize: 11, color: 'var(--muted)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -101,12 +101,12 @@ function AllRooms() {
                     </span>
                   ))}
                 </div>
-                <div style={{ background: '#f6f7f9', borderRadius: 9, padding: '7px 9px', fontSize: 10.5, color: 'var(--muted)' }}>{r.description}</div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                  <button className="btn primary sm" style={{ flex: 1 }} onClick={() => router.push(`/meetings/book-room?roomId=${r.id}`)}>
+                <div style={{ background: '#f6f7f9', borderRadius: 9, padding: '7px 9px', fontSize: 10.5, color: 'var(--muted)', minHeight: 34, display: 'flex', alignItems: 'center' }}>{r.description}</div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 10 }}>
+                  <button className="btn primary sm" style={{ flex: 1, height: 32, paddingTop: 0, paddingBottom: 0 }} onClick={() => router.push(`/meetings/book-room?roomId=${r.id}`)}>
                     <CalendarDays size={12} /> Book
                   </button>
-                  <button className="btn ghost sm" style={{ flex: 1 }} onClick={() => setDetail(r.id)}>
+                  <button className="btn ghost sm" style={{ flex: 1, height: 32, paddingTop: 0, paddingBottom: 0 }} onClick={() => setDetail(r.id)}>
                     Details
                   </button>
                 </div>
