@@ -6216,3 +6216,31 @@ Record-as-Completed persists completed+attended; sidebar collapse 56px↔188px;
 logo/root → /dashboard with session intact; no console errors). Full next
 build OOM-killed by the 4 GB sandbox (known page-data-phase limit, pre-existing)
 — compile gate + Vercel build are authoritative.
+
+## 2026-12-12 — Meetings API routing hardening (literal routes)
+
+PRODUCTION-DOMAIN BUG FOUND while verifying the 7-issue deploy: on the
+custom domains (3boxeshrms.com + *.3boxeshrms.com) the /api/meetings/[...path]
+catch-all only matched a couple of segments (rooms, action-items); every other
+path — /api/meetings/state above all — fell through to /_not-found. The
+DataProvider therefore silently fell back to the LOCAL prototype store in
+production — the actual root cause behind the user's meeting-status/action-item
+complaints (sample data, no persistence). The same-deployment chat route served
+the new code fine, and the [...nextauth] catch-all worked, so the failure is
+build-config-specific to the big catch-all routes on that build, not repo code.
+FIX (repo-side, build-system-proof): the dispatch implementation moved
+unchanged to src/lib/meetings/api.ts; /api/meetings/[...path] became a thin
+fallback; 18 literal route files (state, me, meetings{,/[id],/[id]/status,
+/[id]/attendance}, bookings{,/[id]}, minutes{,/[id]}, action-items{,/[id],
+/[id]/status}, rooms{,/[id]}, attachments{,/[id]}) delegate to the same
+dispatch. Literal routes match on every router configuration. Verified locally:
+literal state/meetings/attendance/status/delete all 200/201; unknown paths
+still return the route's JSON 404 via the catch-all; scoped tsc clean.
+
+## 2026-12-12 — re-trigger deploy
+
+The production-domain alias picked up commit 4a5ebef3 within minutes but had
+not picked up 554d95dc after ~1h (their build may have queued/failed). This
+trivial change re-triggers the auto-deploy of the current main (literal
+meetings routes + the 7-issue pass) so the domain serves
+/api/meetings/state through the literal route.
