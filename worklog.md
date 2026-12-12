@@ -6244,3 +6244,31 @@ not picked up 554d95dc after ~1h (their build may have queued/failed). This
 trivial change re-triggers the auto-deploy of the current main (literal
 meetings routes + the 7-issue pass) so the domain serves
 /api/meetings/state through the literal route.
+
+## 2026-12-12 — deploy status at session end
+
+main = eb6bd88b (7-issue pass 4a5ebef3 + literal meetings routes 554d95dc +
+retrigger markers). Deployed + verified:
+- Vercel deployment for the pushed commits built READY (production target);
+  on that URL the literal meetings routes match correctly
+  (x-matched-path /api/meetings/state) and the chat API works.
+- Production domain (3boxeshrms.com / marqaitechgroup.3boxeshrms.com) serves
+  the 4a5ebef3 build: chat 500 → 200 with real rooms + myEmployeeId (verified
+  repeatedly, BYPASS), login 200, chat page renders 4 real rooms with no
+  errors — ISSUE 1 live for users. All frontend fixes in 4a5ebef3 are on the
+  domain as well.
+PENDING (platform-side, outside repo control):
+- The domain's Vercel project picked up 4a5ebef3 within ~7 min but had not
+  rolled out 554d95dc/0210f75e/eb6bd88b after ~2h (build queue/limit/failed
+  build unknown — the Vercel API token is behind Vercel's security
+  checkpoint so the build list is unreachable; CLI out of scope per
+  instructions).
+- The mohith-87b2 project's runtime cannot reach Neon (53000 account quota)
+  while the same DB is reachable from the sandbox and from the domain's
+  deployment — env/plan-level condition on that project.
+Next step for the user: check the Vercel dashboard → the 3boxes-hrms project
+that owns the 3boxeshrms.com domains → Deployments: look for a failed/queued
+build of eb6bd88b and re-run/promote it; and confirm the Neon quota on the
+mohith-87b2 project env (or repoint it at the same DATABASE_URL the domain
+project uses). Once the domain serves eb6bd88b, /api/meetings/state will match
+the literal route and the Meetings module goes server-mode in production.
