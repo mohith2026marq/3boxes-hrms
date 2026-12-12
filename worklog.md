@@ -6337,3 +6337,27 @@ branch typo could not be corrected from this environment (workflow-file
 writes are auto-reverted by the sandbox's .github guard; the PAT lacks
 workflow scope so GitHub would reject the push anyway) — fix it from a
 machine with workflow permissions if the fallback CI deploy is wanted.
+
+## 2026-12-12 — login-fix deployment verified
+
+Commit 1520247d pushed to main → GitHub→Vercel auto-deploy fired and COMPLETED
+(GitHub commit status: success). Verified live on the deployment that follows
+this repo (3boxes-hrms-mohith-87b2.vercel.app):
+- /api/meetings/state now matches the literal route (project's runtime cannot
+  reach its DB — every DB route 500s there — known env/plan-level condition on
+  that project, documented above, unchanged by this fix).
+- Login with correct credentials now RETRIES and then returns the honest
+  503 {code:'LOGIN_DB_UNAVAILABLE', message: 'Login is temporarily
+  unavailable — the database connection was interrupted (it is usually waking
+  up or briefly at capacity). Please try again in a few seconds.'} — exactly the
+  designed behavior, replacing the opaque "Internal server error" 500 the
+  user reported. When the DB is reachable the login returns 200 with the same
+  token/user payload as before (verified locally against the production
+  databases across all 8 login paths).
+- The custom domains (3boxeshrms.com / marqaitechgroup.3boxeshrms.com) cannot
+  be probed from this sandbox (Vercel attack-mode challenge blocks datacenter
+  IPs; headless browser fails the bot check). The domain historically picks
+  up main commits (4a5ebef3 within minutes per the worklog above); the user
+  should re-test login from their browser — correct credentials now either
+  succeed (DB reachable), retry through a transient blip, or show the new
+  actionable message instead of "Internal server error".
