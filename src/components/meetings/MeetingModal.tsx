@@ -9,11 +9,12 @@ import { useRouter } from 'next/navigation';
 import { CalendarDays, Clock, MapPin, Users, Link2, ExternalLink, Copy, Pencil, Ban, Trash2, FileText, ListChecks, Check, XCircle, RotateCcw, CheckCircle2 } from 'lucide-react';
 import { useApp } from './DataProvider';
 import type { Meeting } from '@/lib/meetings/types';
-import { fmtDate, fmtRange, durationLabel, fmtDateShort, weekday, todayYMD } from '@/lib/meetings/utils';
-import { Avatar, FacePile, MeetingBadge, Modal } from './ui';
+import { meetingPhase, canJoinNow, PHASE_BADGES } from '@/lib/meetings/status';
+import { fmtDate, fmtRange, durationLabel, fmtDateShort, weekday } from '@/lib/meetings/utils';
+import { Avatar, FacePile, Modal } from './ui';
 import MeetingForm, { fromMeetingInput, toMeetingInput, validate, FormState } from './MeetingForm';
 
-function JoinCard({ meeting, onToast }: { meeting: Meeting; onToast: (t: string, k?: 'success' | 'error' | 'info') => void }) {
+function JoinCard({ meeting, onToast, joinable }: { meeting: Meeting; onToast: (t: string, k?: 'success' | 'error' | 'info') => void; joinable: boolean }) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(meeting.meetingLink || '');
@@ -37,15 +38,17 @@ function JoinCard({ meeting, onToast }: { meeting: Meeting; onToast: (t: string,
           <Copy size={12} /> Copy
         </button>
       </div>
-      <p style={{ fontSize: 9.5, color: 'var(--muted)', marginTop: 8 }}>
-        Note: external video conferencing is not connected in this prototype — the link opens in a new tab.
-      </p>
+      {!joinable && (
+        <p style={{ fontSize: 9.5, color: 'var(--muted)', marginTop: 8 }}>
+          Joining opens at the meeting&rsquo;s scheduled time — this window is not open yet (or has already passed).
+        </p>
+      )}
     </div>
   );
 }
 
 export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | null; onClose: () => void }) {
-  const { db, actions, toast } = useApp();
+  const { db, actions, toast, now } = useApp();
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormState | null>(null);
@@ -60,6 +63,10 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
   const actionItems = db.actionItems.filter((a) => a.meetingId === live.id);
   const participants = live.participantIds.map((id) => db.employees.find((e) => e.id === id)).filter(Boolean);
   const errs = form ? validate(form) : {};
+  // Effective phase from the company clock — drives Join / attendance / completion.
+  const phase = meetingPhase(live, now);
+  const joinable = canJoinNow(live, now);
+  const attendanceEditable = phase === 'ongoing' || phase === 'completed' || phase === 'missed';
 
   const startEdit = () => {
     setForm(fromMeetingInput({
@@ -104,14 +111,16 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
           </>
         ) : (
           <>
-            {live.status === 'scheduled' && live.meetingLink && (
+            {live.meetingLink && joinable && (
               <button className="btn primary" onClick={() => window.open(live.meetingLink!, '_blank', 'noopener')}>
                 <ExternalLink size={13} /> Join Meeting
               </button>
             )}
-            {live.status === 'scheduled' && !live.meetingLink && live.date === todayYMD() && (
+            {/* Ended without a recorded completion? An authorized user can record
+             * that it was actually conducted — persisted via the status API. */}
+            {live.status === 'scheduled' && phase === 'missed' && (
               <button className="btn primary" onClick={() => actions.completeMeeting(live.id)}>
-                <CheckCircle2 size={13} /> Mark Completed
+                <CheckCircle2 size={13} /> Record as Completed
               </button>
             )}
             <div className="right" style={{ marginLeft: 'auto', display: 'flex', gap: 10 }}>
@@ -148,7 +157,9 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
               <div style={{ fontSize: 13.5, fontWeight: 800 }}>{live.title}</div>
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{live.department}</div>
             </div>
-            <MeetingBadge s={live.status} />
+            <span className={`bdg ${PHASE_BADGES[phase].cls}`}>
+              {PHASE_BADGES[phase].label}
+            </span>
           </div>
 
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
@@ -201,11 +212,11 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
             </div>
 
             <div style={{ width: 230, display: 'flex', flexDirection: 'column', gap: 12, flex: 'none' }}>
-              {live.meetingLink && <JoinCard meeting={live} onToast={toast} />}
+              {live.meetingLink && <JoinCard meeting={live} onToast={toast} joinable={joinable} />}
               <div style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 12 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 800, marginBottom: 8 }}>Participants ({participants.length})</div>
                 <FacePile ids={live.participantIds} employees={db.employees} max={5} />
-                {live.status === 'completed' && (
+                {attendanceEditable && (
                   <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {participants.map((p) => {
                       const rec = live.attendance.find((a) => a.employeeId === p!.id);

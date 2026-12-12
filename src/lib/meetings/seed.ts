@@ -53,6 +53,7 @@ export const ROOMS: Room[] = [
 /* ------------------------------- meetings -------------------------------- */
 const T = todayYMD();
 
+
 function attendance(ids: string[], marks: AttendanceMark[] = []): { employeeId: string; status: AttendanceMark }[] {
   return ids.map((id, i) => ({ employeeId: id, status: marks[i] ?? 'attended' }));
 }
@@ -363,3 +364,14 @@ export function buildSeedDatabase(): Database {
     actionItems: seedActionItems(),
   };
 }
+
+/* Seed record ids — everything with one of these ids is PROTOTYPE sample
+ * data. Used by DataProvider's one-time local→server migration to migrate
+ * ONLY records the user actually created (whose ids never collide with
+ * this fixed set) and never duplicate the sample dataset into the real
+ * tenant database. */
+export const SEED_MEETING_IDS = new Set(SEED_MEETINGS.map((s) => s.id));
+export const SEED_BOOKING_IDS = new Set(SEED_BOOKINGS.map((b) => b.id));
+export const SEED_MINUTE_IDS = new Set(['min-1', 'min-2', 'min-3', 'min-4', 'min-5', 'min-6']);
+export const SEED_ACTION_IDS = new Set(SEED_ACTIONS.map((a) => a.id));
+

@@ -6163,3 +6163,56 @@ integration (production branch: main, repo root).
   superseded by the in-app integration above).
 - Local `next build --webpack` + runtime smoke test of all 7 routes before
   pushing; Vercel auto-deploys main.
+
+## 2026-12-12 — 7-issue bug-fix pass (Chat 500 root cause + Meetings hardening)
+
+ISSUE 1 (Chat button → Internal Server Error) — ROOT CAUSE: schema drift. The
+chat routes (Task 122) query ChatRoom.deletedAt/deletedBy and
+ChatRoomMember.isHidden/hiddenAt plus CollaborationSettings governance fields,
+but prisma/schema.prisma never declared them; typescript.ignoreBuildErrors=true
+let the build pass and the generated Prisma client rejected the field at
+runtime → every /api/collaboration/chat/rooms call 500'd. FIX: schema.prisma +
+prisma/tenant-schema.sql now declare exactly the columns that were already
+applied to every live DB (platform + tenant_demo + tenant_3boxes-hrms-demo +
+tenant_marqaitechgroup verified column-by-column; verify-chat-query.js runs the
+exact failing findMany against the live demo DB). Companion fix: GET rooms now
+returns myEmployeeId and the web chat page uses ONE keyspace (employee ids) for
+own-message alignment, direct-chat naming, and people pickers (previously
+compared against auth user.id — always false).
+ISSUE 2 — all 7 meetings-header buttons functional: profile (real menu +
+logout), notifications (real upcoming/overdue from the shared store), Mail
+(route link), app launcher (8 real module routes), fullscreen (real Fullscreen
+API + icon state sync), AI Center (perm-aware route to /ai-insights), company
+switcher (reuses companyContextStore — tenant isolation honoured).
+ISSUE 3 — desktop hamburger collapses the sidebar to a 56px icon rail (labels
+hidden, content full width); mobile drawer unchanged; re-expand restores
+labels. All inside the meetings module shell.
+ISSUE 4 — src/lib/meetings/status.ts: five-phase engine (upcoming/ongoing/
+completed/missed/cancelled) derived from the COMPANY clock: GET /state now
+returns serverNow (tenant timezone, Asia/Kolkata verified), the client anchors
+to it and ticks locally every 30s. Missed = window passed + no completion;
+Missed/Cancelled never show Join; clicking Join does NOT write status; an
+authorized user can Record-as-Completed (persisted + attendance stamped).
+ISSUE 5 — root route now honours a live session: valid token → role
+dashboard, else /login; the meetings topbar brand links to /dashboard.
+ISSUE 6 — Track Action Items gains a Meeting Progress card (every meeting +
+its linked items + progress); linkage is manual and persisted (no auto
+creation); action-item status transitions stay independent of meeting phase.
+ISSUE 7 — all six prototype toasts removed from the meetings topbar (replaced
+by the real behaviours above); real success/error toasts remain and gained
+manual dismiss; notifications show real store data only.
+Also: DataProvider one-time migration carries user-created local-mode records
+into the tenant DB (sample/seed ids excluded); meetings server mode never
+auto-creates sample meetings/action items.
+LOCAL VERIFICATION: scoped tsc clean on every touched file (2 lucide/react
+type errors caught+fixed: FileInvoice→Receipt, missing View type re-added);
+PHASE 8 regression — 30/30 API checks (login, rooms 200 was-500, myEmployeeId,
+direct room, send/history, unauth 401, meetings state+serverNow, create/
+attendance/completion/reopen persistence, action linkage + transitions, no
+auto-creation, cleanup) and browser E2E (chat opens from app launcher with
+real rooms + right-aligned own messages; missed probe → red Missed badge +
+no Join; ongoing probe → Ongoing + Join; Join leaves status scheduled;
+Record-as-Completed persists completed+attended; sidebar collapse 56px↔188px;
+logo/root → /dashboard with session intact; no console errors). Full next
+build OOM-killed by the 4 GB sandbox (known page-data-phase limit, pre-existing)
+— compile gate + Vercel build are authoritative.

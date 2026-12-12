@@ -11,12 +11,23 @@
  *     focus, so all screens stay in sync with the database.
  *   • local mode   — prototype fallback when there is no session (or the API
  *     is unreachable): the original localStorage store, unchanged.
+ *
+ * Server mode ALSO provides:
+ *   • serverNow — the company clock from the server (tenant timezone),
+ *     re-evaluated every 30 seconds, used by /lib/meetings/status.ts to
+ *     derive each meeting's phase (upcoming / ongoing / missed / completed).
+ *   • a ONE-TIME migration of records the user created while the module was
+ *     stuck in local mode (before the API was connected) into the tenant
+ *     database, so nothing the user already created is lost.
  * ======================================================================= */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { store } from '@/lib/meetings/store';
+import { store, STORE_KEY } from '@/lib/meetings/store';
 import { serverStore } from '@/lib/meetings/server-store';
+import { SEED_MEETING_IDS, SEED_BOOKING_IDS, SEED_MINUTE_IDS, SEED_ACTION_IDS, ROOMS } from '@/lib/meetings/seed';
 import type { Database, MeetingInput, BookingInput, MinutesInput, ActionItemInput, Meeting, RoomBooking, Minutes, ActionItem, Attachment } from '@/lib/meetings/types';
+import { browserNow, shiftNow, type NowParts } from '@/lib/meetings/status';
 import { getAuthHeaders } from '@/lib/token-storage';
+import { useCompanyContextStore } from '@/store/companyContextStore';
 
 export interface Toast {
   id: number;
@@ -26,11 +37,21 @@ export interface Toast {
 
 export type DataMode = 'server' | 'local';
 
+/** Extra fields the server returns on the state snapshot (not in Database). */
+interface StateResponse extends Database {
+  serverNow?: NowParts & { tz?: string };
+}
+
+const MIGRATION_FLAG = '3boxes-hrms-meetings-server-migrated-v1';
+
 interface Ctx {
   db: Database | null;
   mode: DataMode | null;
   toasts: Toast[];
   toast: (text: string, kind?: Toast['kind']) => void;
+  dismissToast: (id: number) => void;
+  /** Company clock (server/tenant timezone when signed in) for phase logic. */
+  now: NowParts;
   actions: {
     createMeeting: (i: MeetingInput) => Promise<Meeting | undefined>;
     updateMeeting: (id: string, i: MeetingInput) => Promise<Meeting | undefined>;
@@ -62,9 +83,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<Database | null>(null);
   const [mode, setMode] = useState<DataMode | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [serverNow, setServerNow] = useState<NowParts | null>(null);
+  const [tick, setTick] = useState(0);
   const modeRef = useRef<DataMode | null>(null);
+  /** Company scope (admin company switcher) — refetches the snapshot when
+   * the selection changes so every meetings screen respects the same
+   * tenant/company isolation the main HRMS uses. */
+  const scopeQuery = useCompanyContextStore((s) => s.scopeQuery());
   const localUnsubRef = useRef<(() => void) | null>(null);
   const refreshingRef = useRef(false);
+  const migratedRef = useRef(false);
+  const serverAnchorRef = useRef<{ fetchedAt: number; parts: NowParts } | null>(null);
 
   const setModeBoth = (m: DataMode) => {
     modeRef.current = m;
@@ -77,14 +106,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3400);
   }, []);
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((t) => t.filter((x) => x.id !== id));
+  }, []);
+
   /* --------------------------- backend selection -------------------------- */
 
   const refreshServer = useCallback(async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     try {
-      const next = await serverStore.fetchState();
+      const sq = useCompanyContextStore.getState().scopeQuery();
+      const next = await serverStore.fetchState(sq) as StateResponse;
       setDb(next);
+      if (next.serverNow) {
+        serverAnchorRef.current = { fetchedAt: Date.now(), parts: next.serverNow };
+        setServerNow(next.serverNow);
+      }
     } catch {
       /* transient network error — keep the last snapshot on screen */
     } finally {
@@ -97,11 +135,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       // Signed in? → server-backed database mode.
       try {
-        const res = await fetch('/api/meetings/state', { headers: getAuthHeaders() });
+        const sq = useCompanyContextStore.getState().scopeQuery();
+        const res = await fetch(sq ? `/api/meetings/state?${sq}` : '/api/meetings/state', { headers: getAuthHeaders() });
         if (res.ok) {
-          const data = (await res.json()) as Database;
+          const data = (await res.json()) as StateResponse;
           if (cancelled) return;
           setModeBoth('server');
+          if (data.serverNow) {
+            serverAnchorRef.current = { fetchedAt: Date.now(), parts: data.serverNow };
+            setServerNow(data.serverNow);
+          }
           setDb({ ...data, version: 1 });
           return;
         }
@@ -123,6 +166,151 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  /* One-time migration: records the user created while the module ran in
+   * local mode (because the API was previously broken) are carried over into
+   * the tenant database so nothing is lost when server mode takes over.
+   * Sample/seed records (fixed seed ids) are NEVER migrated. */
+  useEffect(() => {
+    if (mode !== 'server' || migratedRef.current) return;
+    migratedRef.current = true;
+    (async () => {
+      try {
+        if (typeof window === 'undefined') return;
+        if (window.localStorage.getItem(MIGRATION_FLAG)) return;
+        const raw = window.localStorage.getItem(STORE_KEY);
+        if (!raw) {
+          window.localStorage.setItem(MIGRATION_FLAG, '1');
+          return;
+        }
+        let local: Database | null = null;
+        try {
+          local = JSON.parse(raw) as Database;
+        } catch {
+          local = null;
+        }
+        const state = db;
+        if (!local || !state || !Array.isArray(local.meetings)) {
+          window.localStorage.setItem(MIGRATION_FLAG, '1');
+          return;
+        }
+
+        const serverEmployees = state.employees || [];
+        const myId = state.currentUserId || '';
+        const serverRoomByName = new Map((state.rooms || []).map((r) => [r.name, r.id]));
+        const seedRoomIdToName = new Map(ROOMS.map((r) => [r.id, r.name]));
+        // Prototype employee ids ('ta','ps',…) do not exist in the tenant DB —
+        // keep ids that do exist, otherwise fall back to the signed-in user.
+        const mapEmployee = (id: string) =>
+          serverEmployees.some((e) => e.id === id) ? id : myId || id;
+        const mapRoom = (roomId: string | null): string | null => {
+          if (!roomId) return null;
+          if (serverRoomByName.size === 0) return null;
+          const name = seedRoomIdToName.get(roomId);
+          return (name && serverRoomByName.get(name)) || null;
+        };
+
+        const localMeetings = local.meetings.filter((m) => !SEED_MEETING_IDS.has(m.id));
+        const localBookings = local.bookings.filter((b) => !SEED_BOOKING_IDS.has(b.id));
+        const localMinutes = local.minutesList.filter((x) => !SEED_MINUTE_IDS.has(x.id));
+        const localActions = local.actionItems.filter((a) => !SEED_ACTION_IDS.has(a.id));
+
+        if (localMeetings.length === 0 && localBookings.length === 0 && localMinutes.length === 0 && localActions.length === 0) {
+          window.localStorage.setItem(MIGRATION_FLAG, '1');
+          return;
+        }
+
+        // attachments: keep display metadata only — browser-local file
+        // content cannot follow into the server store.
+        const stripAttachments = (atts: Attachment[]): Attachment[] =>
+          atts.map((a) => ({ name: a.name, size: a.size, sizeBytes: a.sizeBytes, kind: a.kind }));
+
+        const idMap = new Map<string, string>(); // local meeting id → server id
+        let migrated = 0;
+        for (const m of localMeetings) {
+          try {
+            const created = await serverStore.createMeeting({
+              title: m.title,
+              description: m.description,
+              agenda: m.agenda,
+              notes: m.notes,
+              date: m.date,
+              startTime: m.startTime,
+              endTime: m.endTime,
+              type: m.type,
+              organizerId: mapEmployee(m.organizerId),
+              participantIds: Array.from(new Set(m.participantIds.map(mapEmployee))),
+              department: m.department,
+              roomId: mapRoom(m.roomId),
+              meetingLink: m.meetingLink,
+              attachments: stripAttachments(m.attachments || []),
+            });
+            if (created) {
+              idMap.set(m.id, created.id);
+              migrated++;
+            }
+          } catch {
+            /* skip records the server rejects (e.g. duplicates) */
+          }
+        }
+
+        for (const b of localBookings) {
+          const roomId = mapRoom(b.roomId);
+          if (!roomId) continue;
+          try {
+            await serverStore.createBooking({
+              roomId,
+              date: b.date,
+              startTime: b.startTime,
+              endTime: b.endTime,
+              purpose: b.purpose,
+              sendInvite: b.sendInvite,
+              bookedById: mapEmployee(b.bookedById),
+            });
+          } catch { /* skip */ }
+        }
+
+        for (const x of localMinutes) {
+          const newMeetingId = x.meetingId && idMap.get(x.meetingId);
+          if (!newMeetingId) continue; // minutes of prototype meetings stay local
+          try {
+            await serverStore.createMinutes({
+              meetingId: newMeetingId,
+              summary: x.summary,
+              keyPoints: x.keyPoints,
+              decisions: x.decisions,
+              attachments: stripAttachments(x.attachments || []),
+            });
+          } catch { /* skip */ }
+        }
+
+        for (const a of localActions) {
+          const linkedMeeting = a.meetingId ? idMap.get(a.meetingId) : null;
+          // unlinked items migrate too; items pointing at prototype meetings keep NULL
+          try {
+            await serverStore.createActionItem({
+              title: a.title,
+              meetingId: linkedMeeting ?? null,
+              assignedToId: mapEmployee(a.assignedToId),
+              department: a.department,
+              dueDate: a.dueDate,
+              priority: a.priority,
+              status: a.status,
+              description: a.description,
+            });
+          } catch { /* skip */ }
+        }
+
+        window.localStorage.setItem(MIGRATION_FLAG, '1');
+        if (migrated > 0) {
+          toast(`${migrated} meeting${migrated === 1 ? '' : 's'} carried over to the company database`, 'info');
+          await refreshServer();
+        }
+      } catch {
+        /* migration is best-effort — never block the module */
+      }
+    })();
+  }, [mode, db, refreshServer, toast]);
+
   /* Keep the server snapshot fresh when the tab regains focus (another tab
    * or a colleague may have changed data meanwhile). */
   useEffect(() => {
@@ -131,6 +319,27 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [mode, refreshServer]);
+
+  /* Refetch when the admin company switcher changes the company scope. */
+  useEffect(() => {
+    if (mode !== 'server') return;
+    refreshServer();
+  }, [mode, scopeQuery, refreshServer]);
+
+  /* Company clock: anchored to the server clock and advanced locally every
+   * 30 seconds so meeting phases (upcoming → ongoing → missed) transition
+   * live without a page refresh. */
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((v) => v + 1), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const now: NowParts = useMemo(() => {
+    void tick;
+    const anchor = serverAnchorRef.current;
+    if (anchor) return shiftNow(anchor.parts, Date.now() - anchor.fetchedAt);
+    return browserNow();
+  }, [tick, serverNow]);
 
   /* ------------------------------- actions ------------------------------- */
 
@@ -197,7 +406,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
   }, [wrap, refreshServer, toast]);
 
-  return <DataContext.Provider value={{ db, mode, toasts, toast, actions }}>{children}</DataContext.Provider>;
+  return <DataContext.Provider value={{ db, mode, now, toasts, toast, dismissToast, actions }}>{children}</DataContext.Provider>;
 }
 
 export function useApp(): Ctx {

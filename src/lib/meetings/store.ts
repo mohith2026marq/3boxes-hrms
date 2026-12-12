@@ -13,6 +13,7 @@ import { overlaps, roomConflict, uid, nowStamp, toMin, periodRange, inPeriod, fm
 import type { Attachment } from './types';
 
 const STORAGE_KEY = '3boxes-hrms-meetings-v1';
+export const STORE_KEY = STORAGE_KEY; // shared with DataProvider's local→server migration
 const FILE_STORE_KEY = '3boxes-hrms-meetings-files-v1';
 
 /* Local file storage limits (localStorage-backed prototype mode). The

@@ -7,16 +7,16 @@ import { useRouter } from 'next/navigation';
 import { CalendarDays, Clock, MapPin, MoreVertical, ChevronRight } from 'lucide-react';
 import { useApp } from '../DataProvider';
 import type { Meeting } from '@/lib/meetings/types';
-import { getUpcomingMeetings } from '@/lib/meetings/store';
+import { getUpcomingByPhase, canJoinNow } from '@/lib/meetings/status';
 import { fmtRange, fmtDateShort, weekday, meetingLocation } from '@/lib/meetings/utils';
 import { FacePile, Menu } from '../ui';
 
 export default function UpcomingMeetings({ onOpenMeeting }: { onOpenMeeting: (m: Meeting) => void }) {
-  const { db, actions } = useApp();
+  const { db, actions, now } = useApp();
   const router = useRouter();
   const [menuFor, setMenuFor] = useState<string | null>(null);
   if (!db) return null;
-  const list = getUpcomingMeetings(db).slice(0, 4);
+  const list = getUpcomingByPhase(db.meetings, now).slice(0, 4);
 
   return (
     <div className="card">
@@ -54,7 +54,7 @@ export default function UpcomingMeetings({ onOpenMeeting }: { onOpenMeeting: (m:
               </div>
             </div>
             <FacePile ids={m.participantIds} employees={db.employees} />
-            {m.meetingLink ? (
+            {m.meetingLink && canJoinNow(m, now) ? (
               <button
                 className="btn-join"
                 onClick={(e) => {

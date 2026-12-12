@@ -61,7 +61,11 @@ export async function GET(request: NextRequest) {
       })
     );
 
-    return NextResponse.json({ rooms: roomsWithUnread });
+    // ISSUE-1 companion fix — the caller's EMPLOYEE id. Message senderId and
+    // room-member userId are employee ids, NOT auth User ids; the web page
+    // previously compared them against user.id (different keyspace), which
+    // broke own-message alignment and direct-chat naming.
+    return NextResponse.json({ rooms: roomsWithUnread, myEmployeeId: employee.id });
   } catch (error) {
     console.error('GET chat rooms error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

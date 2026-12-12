@@ -52,7 +52,7 @@ const SETTINGS: NavEntry[] = [
 
 function Item({ entry, active }: { entry: NavEntry; active: boolean }) {
   return (
-    <Link className={`nav-item${active ? ' active' : ''}`} href={entry.href}>
+    <Link className={`nav-item${active ? ' active' : ''}`} href={entry.href} title={entry.label}>
       {entry.icon}
       <span>{entry.label}</span>
       {entry.badge && <em className="badge-new">{entry.badge}</em>}
@@ -73,7 +73,7 @@ function ResetDemoLink() {
   );
 }
 
-export default function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function Sidebar({ open, collapsed = false, onClose }: { open: boolean; collapsed?: boolean; onClose: () => void }) {
   const path = usePathname() || '';
   const isActive = (href: string) => (href === '/' ? path === '/' : path === href);
   const [collOpen, setCollOpen] = useState(true);
@@ -82,8 +82,9 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
   return (
     <>
       {open && <div className="sb-mask" onClick={onClose} />}
-      <aside className={`sidebar${open ? ' open' : ''}`}>
-        <Link href="/" className="brand" onClick={onClose}>
+      <aside className={`sidebar${open ? ' open' : ''}${collapsed ? ' collapsed' : ''}`}>
+        {/* Brand goes to the authenticated dashboard — never the login page. */}
+        <Link href="/dashboard" className="brand" onClick={onClose} title="Go to dashboard">
           <div className="brand-badge">3B</div>
           <div className="brand-name">
             <b>

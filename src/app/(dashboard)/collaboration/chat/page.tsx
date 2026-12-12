@@ -164,6 +164,10 @@ export default function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
+  // ISSUE-1 — my EMPLOYEE id (same keyspace as message senderId and room-member
+  // userId), resolved by the server from the auth token. Falls back to the
+  // auth user id only when the API hasn't answered yet.
+  const [myEmployeeId, setMyEmployeeId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedRoom, setSelectedRoom] = useState<ChatRoom | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -210,6 +214,7 @@ export default function ChatPage() {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Failed');
       setRooms(d.rooms || []);
+      if (d.myEmployeeId) setMyEmployeeId(d.myEmployeeId as string);
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'Failed to load chat rooms');
     } finally {
@@ -485,10 +490,13 @@ export default function ChatPage() {
   };
 
   // ─── Get room display name ─────────────────────
+  // ISSUE-1 — one keyspace for every identity comparison on this page.
+  const meId = myEmployeeId || user?.id;
+
   const getRoomName = (room: ChatRoom) => {
     if (room.name) return room.name;
     if (room.roomType === 'direct') {
-      const otherMember = room.members.find(m => m.userId !== user?.id);
+      const otherMember = room.members.find(m => m.userId !== meId);
       if (otherMember) {
         const emp = employees.find(e => e.id === otherMember.userId);
         if (emp) return `${emp.firstName} ${emp.lastName}`;
@@ -534,7 +542,7 @@ export default function ChatPage() {
   const messageRows: ReactNode[] = [];
   let prevDayKey = '';
   visibleMessages.forEach(msg => {
-    const isOwn = msg.senderId === user?.id;
+    const isOwn = msg.senderId === meId;
     const atts = parseAttachments(msg.attachments);
     const dayKey = new Date(msg.createdAt).toDateString();
     if (dayKey !== prevDayKey) {
@@ -962,7 +970,7 @@ export default function ChatPage() {
                               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-[#374151] hover:bg-[#F4F5FB]"
                               onClick={() => {
                                 setShowRoomMenu(false);
-                                const other = selectedRoom.members.find(m => m.userId !== user?.id);
+                                const other = selectedRoom.members.find(m => m.userId !== meId);
                                 if (other) router.push(`/employees/${other.userId}`);
                                 else toast('Could not resolve the other participant');
                               }}
@@ -1227,7 +1235,7 @@ export default function ChatPage() {
             <div className="max-h-48 overflow-y-auto rounded-lg border border-[#ECECF3]">
               {loadingEmployees ? (
                 <div className="p-4 text-center text-xs text-[#9CA3AF]">Loading...</div>
-              ) : employees.filter(e => e.id !== user?.id).map(emp => (
+              ) : employees.filter(e => e.id !== meId).map(emp => (
                 <button
                   key={emp.id}
                   onClick={() => {
@@ -1307,9 +1315,9 @@ export default function ChatPage() {
             <div className="max-h-48 overflow-y-auto rounded-lg border border-[#ECECF3]">
               {loadingEmployees ? (
                 <div className="p-4 text-center text-xs text-[#9CA3AF]">Loading...</div>
-              ) : employees.filter(e => e.id !== user?.id && !selectedRoom.members.some(m => m.userId === e.id)).length === 0 ? (
+              ) : employees.filter(e => e.id !== meId && !selectedRoom.members.some(m => m.userId === e.id)).length === 0 ? (
                 <div className="p-4 text-center text-xs text-[#9CA3AF]">Everyone here is already in this chat</div>
-              ) : employees.filter(e => e.id !== user?.id && !selectedRoom.members.some(m => m.userId === e.id)).map(emp => (
+              ) : employees.filter(e => e.id !== meId && !selectedRoom.members.some(m => m.userId === e.id)).map(emp => (
                 <button
                   key={emp.id}
                   onClick={() => setAddMemberIds(prev => prev.includes(emp.id) ? prev.filter(m => m !== emp.id) : [...prev, emp.id])}

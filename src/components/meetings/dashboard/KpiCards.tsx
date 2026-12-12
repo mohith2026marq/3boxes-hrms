@@ -6,7 +6,8 @@
 import React from 'react';
 import { CalendarDays, ShieldCheck, Users, Clock } from 'lucide-react';
 import type { Database } from '@/lib/meetings/types';
-import { getUpcomingMeetings } from '@/lib/meetings/store';
+import { getUpcomingByPhase } from '@/lib/meetings/status';
+import { useApp } from '../DataProvider';
 import { todayYMD, addDaysISO } from '@/lib/meetings/utils';
 
 function Spark({ color, id }: { color: string; id: string }) {
@@ -25,7 +26,8 @@ function Spark({ color, id }: { color: string; id: string }) {
 }
 
 export default function KpiCards({ db }: { db: Database }) {
-  const upcoming = getUpcomingMeetings(db).length;
+  const { now } = useApp();
+  const upcoming = getUpcomingByPhase(db.meetings, now).length;
   const completed = db.meetings.filter((m) => m.status === 'completed').length;
   const rooms = db.rooms.length;
   const pendingActions = db.actionItems.filter((a) => a.status === 'pending').length;

@@ -3301,6 +3301,8 @@ CREATE TABLE "ChatRoom" (
     "retentionDays" INTEGER,
     "lastMessageAt" TIMESTAMP(3),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "deletedAt" TIMESTAMP(3),
+    "deletedBy" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
@@ -3316,6 +3318,8 @@ CREATE TABLE "ChatRoomMember" (
     "joinedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "lastReadAt" TIMESTAMP(3),
     "mutedUntil" TIMESTAMP(3),
+    "isHidden" BOOLEAN NOT NULL DEFAULT false,
+    "hiddenAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
@@ -5734,6 +5738,9 @@ CREATE TABLE "CollaborationSettings" (
     "allowExternalSharing" BOOLEAN NOT NULL DEFAULT true,
     "watermarkEnabled" BOOLEAN NOT NULL DEFAULT false,
     "updatedBy" TEXT,
+    "chatCustomManagersEnabled" BOOLEAN NOT NULL DEFAULT false,
+    "chatGroupManagerIds" TEXT NOT NULL DEFAULT '[]',
+    "chatDirectDeleteEnabled" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 

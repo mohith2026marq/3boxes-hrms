@@ -52,9 +52,11 @@ async function send<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?:
 }
 
 export class ServerMeetingsStore {
-  /** Full snapshot — the same Database shape every screen already renders. */
-  async fetchState(): Promise<Database> {
-    const data = await api<Database>('state');
+  /** Full snapshot — the same Database shape every screen already renders.
+   * `scope` is the admin company-switcher query (companyId=…) from the
+   * company context store, applied server-side exactly like the main HRMS. */
+  async fetchState(scope = ''): Promise<Database> {
+    const data = await api<Database>(scope ? `state?${scope}` : 'state');
     return { ...data, version: 1 };
   }
 

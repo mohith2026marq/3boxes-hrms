@@ -5140,6 +5140,10 @@ model ChatRoom {
   retentionDays Int?     // REQ-6.2: Auto-delete messages older than N days
   lastMessageAt DateTime?
   isActive      Boolean  @default(true)
+  // Task 122 — soft-delete audit stamps (columns already live in every DB;
+  // the client schema had drifted, which 500'd every chat-room query).
+  deletedAt     DateTime?
+  deletedBy     String?
 
   members       ChatRoomMember[]
   messages      ChatMessage[]
@@ -5162,6 +5166,10 @@ model ChatRoomMember {
   joinedAt      DateTime @default(now())
   lastReadAt    DateTime?
   mutedUntil    DateTime?
+  // Task 122 — "delete direct chat" hides the room for THIS member only; a
+  // new message clears the flag so replies resurface the room.
+  isHidden      Boolean  @default(false)
+  hiddenAt      DateTime?
 
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -9006,6 +9014,10 @@ model CollaborationSettings {
   allowExternalSharing    Boolean  @default(true)
   watermarkEnabled        Boolean  @default(false)
   updatedBy               String?
+  // ─── Task 122: chat governance (columns already live in every DB) ───
+  chatCustomManagersEnabled Boolean @default(false)
+  chatGroupManagerIds      String   @default("[]") // JSON array of Employee.id
+  chatDirectDeleteEnabled  Boolean  @default(true)
 
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

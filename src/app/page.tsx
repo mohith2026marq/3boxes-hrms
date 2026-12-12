@@ -2,13 +2,34 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useAuthStore } from '@/store/authStore';
+import { getToken } from '@/lib/token-storage';
+import { dashboardHrefForRole } from '@/lib/roleAccess';
 
+/**
+ * Root route ("/").
+ *
+ * ISSUE-5 FIX: clicking the 3Boxes HRMS logo/name used to land here and
+ * unconditionally redirect to /login — logging an authenticated user out of
+ * their context visually. Now:
+ *   • a live session (valid stored token) → the role-appropriate dashboard
+ *   • no session → the login page, exactly as before
+ * The actual authenticated pages keep their own guards, so nothing about
+ * authentication security changes — only the landing decision here.
+ */
 export default function HomePage() {
   const router = useRouter();
+  const user = useAuthStore((s) => s.user);
 
   useEffect(() => {
+    const token = getToken();
+    if (token) {
+      const href = dashboardHrefForRole(user?.role);
+      router.replace(href);
+      return;
+    }
     router.replace('/login');
-  }, [router]);
+  }, [router, user?.role]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-thb-background">

@@ -9,9 +9,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ListChecks, CalendarDays, Clock, Flag, MoreVertical, Plus, BarChart3, Download, CalendarCheck, Lightbulb, ChevronRight, Pencil, Trash2, CheckCircle2 } from 'lucide-react';
 import { useApp } from '@/components/meetings/DataProvider';
 import type { ActionItem, ActionItemInput, ActionStatus, Priority } from '@/lib/meetings/types';
+import { meetingPhase, PHASE_BADGES } from '@/lib/meetings/status';
 import PageBanner from '@/components/meetings/PageBanner';
 import { Avatar, StatusBadge, PriorityBadge, OverdueBadge, DueSoonBadge, Modal, Menu, Empty } from '@/components/meetings/ui';
-import { fmtDate, todayYMD, addDaysISO, downloadFile, isOverdue } from '@/lib/meetings/utils';
+import { fmtDate, fmtDateShort, todayYMD, addDaysISO, downloadFile, isOverdue } from '@/lib/meetings/utils';
 
 type Pill = 'all' | 'pending' | 'in-progress' | 'completed' | 'overdue';
 
@@ -24,7 +25,7 @@ export default function TrackActionItemsPage() {
 }
 
 function TrackActionItems() {
-  const { db, actions, toast } = useApp();
+  const { db, actions, toast, now } = useApp();
   const router = useRouter();
   const params = useSearchParams();
   const [pill, setPill] = useState<Pill>((params.get('filter') as Pill) ?? 'all');
@@ -68,6 +69,20 @@ function TrackActionItems() {
       .filter((a) => a.status !== 'completed' && a.dueDate >= addDaysISO(todayYMD(), -3))
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
       .slice(0, 3);
+  }, [db]);
+
+  // Meeting-linked view: every meeting + the action items linked to it. The
+  // status shown is the MEETING's phase (upcoming/ongoing/completed/missed/
+  // cancelled) — deliberately separate from action-item status.
+  const meetingProgress = useMemo(() => {
+    if (!db) return [];
+    return [...db.meetings]
+      .sort((a, b) => (b.date + b.startTime).localeCompare(a.date + a.startTime))
+      .map((meeting) => {
+        const items = db.actionItems.filter((a) => a.meetingId === meeting.id);
+        const done = items.filter((a) => a.status === 'completed').length;
+        return { meeting, items, done, pct: items.length ? Math.round((done / items.length) * 100) : 0 };
+      });
   }, [db]);
 
   if (!db) return <div className="content"><div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>Loading…</div></div>;
@@ -373,6 +388,43 @@ function TrackActionItems() {
                 );
               })}
               {upcoming.length === 0 && <span className="hint">Nothing due soon — great!</span>}
+            </div>
+          </div>
+
+          {/* ── Meeting-linked view: every meeting and its action-item progress
+             * (kept in sync with the same shared store the All Meetings page uses) ── */}
+          <div className="card">
+            <div className="card-head">
+              <span className="tile sm blue">
+                <CalendarCheck size={13} />
+              </span>
+              <h3>Meeting Progress</h3>
+              <span className="spacer" />
+              <button className="link" onClick={() => router.push('/meetings/all')}>
+                All Meetings <ChevronRight size={10} />
+              </button>
+            </div>
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {meetingProgress.map(({ meeting, items, done, pct }) => (
+                <button
+                  key={meeting.id}
+                  onClick={() => router.push(`/meetings/all?focus=${meeting.id}`)}
+                  style={{ background: '#fff', borderRadius: 10, padding: '9px 11px', border: '1px solid var(--border)', textAlign: 'left', cursor: 'pointer', display: 'block', width: '100%' }}
+                  title={`${meeting.title} — ${items.length} linked action item${items.length === 1 ? '' : 's'}`}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <b style={{ fontSize: 11.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meeting.title}</b>
+                    <span className={`bdg ${PHASE_BADGES[meetingPhase(meeting, now)].cls}`}>{PHASE_BADGES[meetingPhase(meeting, now)].label}</span>
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--muted)', margin: '4px 0 5px' }}>
+                    {fmtDateShort(meeting.date)} · {items.length} action item{items.length === 1 ? '' : 's'} · {done} completed
+                  </div>
+                  <div style={{ height: 4, borderRadius: 4, background: '#eef2f8', overflow: 'hidden' }}>
+                    <div style={{ width: `${pct}%`, height: '100%', background: 'linear-gradient(90deg,#4f6bf5,#8b5cf6)' }} />
+                  </div>
+                </button>
+              ))}
+              {meetingProgress.length === 0 && <span className="hint">No meetings with action items yet.</span>}
             </div>
           </div>
 

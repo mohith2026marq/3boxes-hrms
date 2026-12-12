@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/tenant-db';
+import { getDb, getPlatformDb, getTenantSlugFromRequest } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
 
 /**
@@ -95,6 +95,41 @@ const hueOf = (id: string): number => {
 };
 
 const nowIso = () => new Date().toISOString();
+
+/**
+ * The company clock: current date + minutes in the TENANT'S timezone.
+ * Returned by GET /state as `serverNow` so every client derives meeting
+ * phases from the same company timezone (not the visitor's browser clock).
+ */
+async function serverNowParts(request: Request): Promise<{ date: string; minutes: number; tz: string }> {
+  let tz = 'UTC';
+  try {
+    const platformDb = getPlatformDb();
+    const slug = await getTenantSlugFromRequest(request as NextRequest);
+    const tenant = slug
+      ? await platformDb.tenant.findUnique({ where: { slug }, select: { timezone: true } }).catch(() => null)
+      : null;
+    if (tenant?.timezone) tz = tenant.timezone;
+  } catch {
+    /* default UTC */
+  }
+  // Format the current UTC instant in the tenant timezone via Intl offsets.
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+    const parts = {} as Record<string, string>;
+    for (const p of fmt.formatToParts(new Date())) parts[p.type] = p.value;
+    const hh = parseInt(parts.hour || '0', 10) % 24;
+    const mm = parseInt(parts.minute || '0', 10);
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: hh * 60 + mm, tz };
+  } catch {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, '0');
+    return { date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, minutes: d.getHours() * 60 + d.getMinutes(), tz: 'UTC' };
+  }
+}
 
 /** Field pickers shared by every row mapper. */
 function mapRoom(r: Record<string, unknown>) {
@@ -370,6 +405,9 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         version: 1,
         mode: 'server',
         currentUserId: myEmployeeId,
+        // Company clock in the tenant timezone — the anchor every client
+        // uses to derive upcoming / ongoing / missed phases consistently.
+        serverNow: await serverNowParts(request),
         rooms: rooms.map(mapRoom),
         meetings: meetings.map(mapMeeting),
         bookings: bookings.map(mapBooking),

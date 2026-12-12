@@ -1,35 +1,93 @@
 'use client';
 /* =========================================================================
- * Topbar — prototype design with a FUNCTIONAL global search across meetings,
- * employees, rooms, minutes and action items; notifications bell shows
- * real upcoming meetings and overdue actions from the shared store.
+ * Topbar — functional global search across meetings, employees, rooms,
+ * minutes and action items; notifications bell shows real upcoming meetings
+ * and overdue actions from the shared store. Every header button performs
+ * its real action (profile menu, mail route, app launcher, fullscreen, AI
+ * Center, company switcher) — no prototype toasts.
  * ======================================================================= */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Search, Building2, Sparkles, Maximize2, LayoutGrid, Mail, Bell, ChevronDown, Menu, CalendarDays, Clock, DoorOpen, FileText, ListChecks, Users } from 'lucide-react';
+import {
+  Search, Building2, Sparkles, Maximize2, Minimize2, LayoutGrid, Mail, Bell, ChevronDown, Menu,
+  CalendarDays, Clock, DoorOpen, FileText, ListChecks, Users, LogOut, UserCircle, Settings,
+  Check, Inbox, Receipt, Folder, KanbanSquare, NotebookPen, CalendarCheck, ExternalLink,
+} from 'lucide-react';
 import { useApp } from './DataProvider';
-import { getUpcomingMeetings } from '@/lib/meetings/store';
+import { useAuthStore } from '@/store/authStore';
+import { useCompanyContextStore } from '@/store/companyContextStore';
+import { getUpcomingByPhase } from '@/lib/meetings/status';
 import { fmtDate, fmtRange, todayYMD } from '@/lib/meetings/utils';
+
+const ADMINISH = ['super_admin', 'tenant_admin', 'ceo', 'admin', 'hr_admin', 'company_hr_admin', 'manager'];
+
+const APP_LINKS: { href: string; label: string; icon: React.ReactNode }[] = [
+  { href: '/calendar', label: 'Calendar', icon: <CalendarDays size={13} /> },
+  { href: '/todo', label: 'To Do', icon: <Check size={13} /> },
+  { href: '/notes', label: 'Notes', icon: <NotebookPen size={13} /> },
+  { href: '/file-manager', label: 'File Manager', icon: <Folder size={13} /> },
+  { href: '/kanban', label: 'Kanban', icon: <KanbanSquare size={13} /> },
+  { href: '/invoices', label: 'Invoices', icon: <Receipt size={13} /> },
+  { href: '/collaboration/chat', label: 'Chat', icon: <Inbox size={13} /> },
+  { href: '/meetings', label: 'Meetings', icon: <DoorOpen size={13} /> },
+];
 
 export default function Topbar({ onMenu }: { onMenu: () => void }) {
   const router = useRouter();
-  const { db, toast } = useApp();
+  const { db, toast, now, mode } = useApp();
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
   const [q, setQ] = useState('');
   const [showRes, setShowRes] = useState(false);
   const [showNotif, setShowNotif] = useState(false);
+  const [showApps, setShowApps] = useState(false);
+  const [showUser, setShowUser] = useState(false);
+  const [showCompany, setShowCompany] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const rightRef = useRef<HTMLDivElement>(null);
+
+  /* Company switcher — reuses the main HRMS context store (hydrates from
+   * /api/me/context, respects tenant isolation & role permissions). */
+  const {
+    hydrated, hydrate, role: ctxRole, mappedCompanies, ownCompany,
+    selectedCompanyId, setSelectedCompany, effectiveCompanyLabel, canSwitch,
+  } = useCompanyContextStore();
+
+  useEffect(() => { if (!hydrated) hydrate().catch(() => {}); }, [hydrated, hydrate]);
 
   useEffect(() => {
     const h = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setShowRes(false);
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setShowRes(false);
+      if (rightRef.current && !rightRef.current.contains(e.target as Node)) {
         setShowNotif(false);
+        setShowApps(false);
+        setShowUser(false);
+        setShowCompany(false);
       }
     };
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, []);
+
+  /* Real fullscreen — enter/exit + state sync with the browser. */
+  useEffect(() => {
+    const sync = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', sync);
+    sync();
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen().catch(() => {
+        toast('Fullscreen was blocked by the browser', 'error');
+      });
+    }
+  };
 
   const results = useMemo(() => {
     if (!db || q.trim().length < 1) return null;
@@ -38,19 +96,19 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
     const employees = db.employees.filter((e) => e.name.toLowerCase().includes(t) || e.department.toLowerCase().includes(t)).slice(0, 3);
     const rooms = db.rooms.filter((r) => r.name.toLowerCase().includes(t) || r.facilities.join(' ').toLowerCase().includes(t)).slice(0, 3);
     const minutes = db.minutesList
-    .map((min) => ({ min, meet: db.meetings.find((m) => m.id === min.meetingId) }))
-    .filter((x) => x.meet && x.meet.title.toLowerCase().includes(t))
-    .slice(0, 3);
+      .map((min) => ({ min, meet: db.meetings.find((m) => m.id === min.meetingId) }))
+      .filter((x) => x.meet && x.meet.title.toLowerCase().includes(t))
+      .slice(0, 3);
     const actions = db.actionItems.filter((a) => a.title.toLowerCase().includes(t)).slice(0, 3);
     return { meetings, employees, rooms, minutes, actions };
   }, [db, q]);
 
   const notifData = useMemo(() => {
     if (!db) return { upcoming: [], overdue: [] as { title: string; dueDate: string }[] };
-    const upcoming = getUpcomingMeetings(db).slice(0, 3);
-    const overdue = db.actionItems.filter((a) => a.status !== 'completed' && a.dueDate < todayYMD()).slice(0, 3);
+    const upcoming = getUpcomingByPhase(db.meetings, now).slice(0, 3);
+    const overdue = db.actionItems.filter((a) => a.status !== 'completed' && a.dueDate < (now.date || todayYMD())).slice(0, 3);
     return { upcoming, overdue };
-  }, [db]);
+  }, [db, now]);
 
   const go = (href: string) => {
     setShowRes(false);
@@ -58,12 +116,36 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
     router.push(href);
   };
 
+  /* AI Center — the real AI Insights hub for roles allowed to see it; an
+   * honest availability message for everyone else (no fake toasts). */
+  const openAICenter = () => {
+    if (ADMINISH.includes(user?.role || '') || ADMINISH.includes(ctxRole || '')) {
+      router.push('/ai-insights');
+    } else {
+      toast('AI Center is available to admin and manager roles. Ask your HR admin for access.', 'info');
+    }
+  };
+
+  const handleLogout = async () => {
+    setShowUser(false);
+    await logout();
+    router.push('/login');
+  };
+
+  const companyLabel = (user?.role || ctxRole) === 'employee' ? (ownCompany?.name || 'My Company') : effectiveCompanyLabel(user?.role || ctxRole);
+  const userInitials = (user?.name || 'TA')
+    .split(' ')
+    .map((w) => w[0] || '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
   return (
     <header className="topbar">
-      <button className="icon-btn menu-btn" aria-label="Open menu" onClick={onMenu}>
+      <button className="icon-btn menu-btn" aria-label="Toggle sidebar" onClick={onMenu}>
         <Menu size={15} />
       </button>
-      <Link href="/" className="tb-brand">
+      <Link href="/dashboard" className="tb-brand" title="Go to dashboard">
         <div className="brand-badge">3B</div>
         <b>
           3Boxes <span>HRMS</span>
@@ -171,32 +253,95 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
         )}
       </div>
 
-      <div className="tb-right">
-        <button className="tb-company" onClick={() => toast('Workspace switcher is available in the full product.', 'info')}>
-          <Building2 size={13} />
-          TechCorp Global
-          <ChevronDown size={10} className="chev" />
-        </button>
-        <button className="ai-center" onClick={() => toast('AI Center will be connected in the full application.', 'info')}>
+      <div className="tb-right" ref={rightRef}>
+        {/* Company / workspace switcher — real companies from /api/me/context */}
+        <div className="tb-company-wrap">
+          <button className="tb-company" onClick={() => setShowCompany((v) => !v)} title="Switch company">
+            <Building2 size={13} />
+            <span style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {companyLabel || 'Loading…'}
+            </span>
+            <ChevronDown size={10} className="chev" />
+          </button>
+          {showCompany && (
+            <div className="drop-panel" style={{ right: 0, top: 44, minWidth: 260 }}>
+              <div className="drop-head">Companies</div>
+              {canSwitch(user?.role || ctxRole) ? (
+                <>
+                  {(mappedCompanies || []).map((c) => (
+                    <div
+                      key={c.id}
+                      className={`drop-item${selectedCompanyId === c.id ? ' on' : ''}`}
+                      style={selectedCompanyId === c.id ? { background: 'var(--blue-soft)' } : undefined}
+                      onClick={() => {
+                        setSelectedCompany(selectedCompanyId === c.id ? null : c.id);
+                        setShowCompany(false);
+                      }}
+                    >
+                      <Building2 size={14} />
+                      <div>
+                        <b>{c.name}</b>
+                        <span className="sub">{c.code || c.employeeCode || 'Company'}</span>
+                      </div>
+                      {selectedCompanyId === c.id && <Check size={12} style={{ marginLeft: 'auto' }} />}
+                    </div>
+                  ))}
+                  <div className="drop-item" onClick={() => { setSelectedCompany(null); setShowCompany(false); }}>
+                    <Building2 size={14} />
+                    <div>
+                      <b>All companies</b>
+                      <span className="sub">Show data across the whole workspace</span>
+                    </div>
+                    {!selectedCompanyId && <Check size={12} style={{ marginLeft: 'auto' }} />}
+                  </div>
+                </>
+              ) : (
+                <div className="drop-empty">
+                  {ownCompany ? `Your company: ${ownCompany.name}` : 'No company assigned yet.'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <button className="ai-center" onClick={openAICenter} title="AI Center">
           <Sparkles size={13} />
           AI Center
           <ChevronDown size={10} className="chev" />
         </button>
-        <button className="icon-btn hide-mobile" aria-label="Fullscreen" onClick={() => toast('Fullscreen toggle is available in the full product.', 'info')}>
-          <Maximize2 size={15} />
+        <button className="icon-btn hide-mobile" aria-label="Fullscreen" title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} onClick={toggleFullscreen}>
+          {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
-        <button className="icon-btn hide-mobile" aria-label="Apps" onClick={() => toast('App launcher is available in the full product.', 'info')}>
-          <LayoutGrid size={15} />
-        </button>
-        <button className="icon-btn hide-mobile" aria-label="Mail" onClick={() => toast('Mail module is outside this prototype.', 'info')}>
+        <div className="tb-apps">
+          <button className="icon-btn hide-mobile" aria-label="Applications" title="Applications" onClick={() => setShowApps((v) => !v)}>
+            <LayoutGrid size={15} />
+          </button>
+          {showApps && (
+            <div className="drop-panel" style={{ right: 0, top: 44, minWidth: 250 }}>
+              <div className="drop-head">HRMS Modules</div>
+              {APP_LINKS.map((a) => (
+                <Link key={a.href} href={a.href} className="drop-item" onClick={() => setShowApps(false)}>
+                  {a.icon}
+                  <div>
+                    <b>{a.label}</b>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+        <Link href="/email" className="icon-btn hide-mobile" aria-label="Mail" title="Mail" style={{ display: 'inline-flex', alignItems: 'center' }}>
           <Mail size={15} />
-        </button>
+        </Link>
         <button className="icon-btn" aria-label="Notifications" onClick={() => setShowNotif((v) => !v)}>
           <Bell size={15} />
           <span className="bump">{notifData.upcoming.length + notifData.overdue.length}</span>
           {showNotif && (
             <div className="drop-panel" style={{ right: 0, top: 44 }}>
-              <div className="drop-head">Notifications</div>
+              <div className="drop-head">
+                Notifications
+                {mode === 'local' && <span style={{ float: 'right', textTransform: 'none' }}>(local data)</span>}
+              </div>
               {notifData.upcoming.map((m) => (
                 <div key={m.id} className="drop-item" onClick={() => { setShowNotif(false); router.push(`/meetings/all?focus=${m.id}`); }}>
                   <Clock size={14} />
@@ -218,18 +363,62 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
                 </div>
               ))}
               {notifData.upcoming.length === 0 && notifData.overdue.length === 0 && <div className="drop-empty">Nothing pending — all clear.</div>}
+              <Link href="/notifications" className="drop-item" onClick={() => setShowNotif(false)} style={{ borderTop: '1px solid var(--border)', background: 'var(--bg)' }}>
+                <ExternalLink size={14} />
+                <div>
+                  <b>View all notifications</b>
+                </div>
+              </Link>
             </div>
           )}
         </button>
-        <div className="tb-user" onClick={() => toast('Signed in as Tenant Admin (prototype).', 'info')}>
-          <div className="avatar" style={{ background: 'linear-gradient(135deg,#0ea5e9,#22c55e)' }}>
-            TA<span className="dot" />
+        <div className="tb-user-wrap">
+          <div className="tb-user" onClick={() => setShowUser((v) => !v)} title="Profile menu">
+            <div className="avatar" style={{ background: 'linear-gradient(135deg,#0ea5e9,#22c55e)' }}>
+              {userInitials}
+              <span className="dot" />
+            </div>
+            <div className="who">
+              <b>{user?.name || 'Tenant Admin'}</b>
+              <small>{(user?.role || 'employee').replace(/_/g, ' ')}</small>
+            </div>
+            <ChevronDown size={10} className="chev" />
           </div>
-          <div className="who">
-            <b>Tenant Admin</b>
-            <small>HR Administrator</small>
-          </div>
-          <ChevronDown size={10} className="chev" />
+          {showUser && (
+            <div className="drop-panel" style={{ right: 0, top: 44, minWidth: 250 }}>
+              <div className="drop-head" style={{ paddingBottom: 8 }}>
+                <b style={{ fontSize: 12, color: 'var(--ink)' }}>{user?.name || 'Signed in user'}</b>
+                <span className="sub" style={{ display: 'block', textTransform: 'none' }}>{user?.email || ''}</span>
+              </div>
+              <Link href="/my-profile" className="drop-item" onClick={() => setShowUser(false)}>
+                <UserCircle size={14} />
+                <div>
+                  <b>My Profile</b>
+                </div>
+              </Link>
+              {(user?.role || '').match(/super_admin|tenant_admin|admin/) && (
+                <Link href="/settings" className="drop-item" onClick={() => setShowUser(false)}>
+                  <Settings size={14} />
+                  <div>
+                    <b>Settings</b>
+                  </div>
+                </Link>
+              )}
+              <Link href="/calendar" className="drop-item" onClick={() => setShowUser(false)}>
+                <CalendarCheck size={14} />
+                <div>
+                  <b>My Calendar</b>
+                </div>
+              </Link>
+              <div className="drop-item" onClick={handleLogout}>
+                <LogOut size={14} />
+                <div>
+                  <b>Logout</b>
+                  <span className="sub">Ends this session securely</span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </header>

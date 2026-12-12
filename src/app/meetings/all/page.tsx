@@ -2,19 +2,32 @@
 /* =========================================================================
  * /meetings/all — All Meetings: search, date-range, status & type filters,
  * view details, edit/reschedule, cancel, delete, join, participants.
+ * Status is DERIVED from the company clock (upcoming / ongoing / completed /
+ * missed / cancelled) — never a stale "Scheduled" label on a meeting whose
+ * window has already passed.
  * ======================================================================= */
 import React, { useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { CalendarCheck, ChevronRight, MoreVertical, ExternalLink, X } from 'lucide-react';
 import { useApp } from '@/components/meetings/DataProvider';
-import type { Meeting, MeetingStatus, MeetingType } from '@/lib/meetings/types';
+import type { Meeting, MeetingType } from '@/lib/meetings/types';
+import { meetingPhase, canJoinNow, PHASE_BADGES, type MeetingPhase } from '@/lib/meetings/status';
 import PageBanner from '@/components/meetings/PageBanner';
 import MeetingModal from '@/components/meetings/MeetingModal';
-import { FacePile, MeetingBadge, Menu } from '@/components/meetings/ui';
-import { fmtRange, fmtDate, fmtDateShort, weekday, meetingLocation, todayYMD } from '@/lib/meetings/utils';
+import { FacePile, Menu } from '@/components/meetings/ui';
+import { fmtRange, fmtDate, fmtDateShort, weekday, meetingLocation } from '@/lib/meetings/utils';
 
-const STATUS: (MeetingStatus | 'all')[] = ['all', 'scheduled', 'completed', 'cancelled'];
+const STATUS: (MeetingPhase | 'all')[] = ['all', 'upcoming', 'ongoing', 'completed', 'missed', 'cancelled'];
 const TYPES: (MeetingType | 'all')[] = ['all', 'online', 'in-person', 'hybrid'];
+
+const STATUS_LABEL: Record<MeetingPhase | 'all', string> = {
+  all: 'All Statuses',
+  upcoming: 'Scheduled',
+  ongoing: 'Ongoing',
+  completed: 'Completed',
+  missed: 'Missed',
+  cancelled: 'Cancelled',
+};
 
 export default function AllMeetingsPage() {
   return (
@@ -25,13 +38,13 @@ export default function AllMeetingsPage() {
 }
 
 function AllMeetings() {
-  const { db } = useApp();
+  const { db, now } = useApp();
   const router = useRouter();
   const params = useSearchParams();
   const focusId = params.get('focus');
   const participantId = params.get('participant');
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState<MeetingStatus | 'all'>('all');
+  const [status, setStatus] = useState<MeetingPhase | 'all'>('all');
   const [type, setType] = useState<MeetingType | 'all'>('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -52,12 +65,12 @@ function AllMeetings() {
     let arr = [...db.meetings];
     if (participantId) arr = arr.filter((m) => m.organizerId === participantId || m.participantIds.includes(participantId));
     if (q.trim()) arr = arr.filter((m) => m.title.toLowerCase().includes(q.trim().toLowerCase()));
-    if (status !== 'all') arr = arr.filter((m) => m.status === status);
+    if (status !== 'all') arr = arr.filter((m) => meetingPhase(m, now) === status);
     if (type !== 'all') arr = arr.filter((m) => m.type === type);
     if (from) arr = arr.filter((m) => m.date >= from);
     if (to) arr = arr.filter((m) => m.date <= to);
     return arr.sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
-  }, [db, q, status, type, from, to, participantId]);
+  }, [db, q, status, type, from, to, participantId, now]);
 
   if (!db) return <div className="content"><div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>Loading…</div></div>;
 
@@ -83,10 +96,10 @@ function AllMeetings() {
             <input placeholder="Search meetings…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <div className="inp inp-fixed" style={{ minWidth: 120 }}>
-            <select value={status} onChange={(e) => setStatus(e.target.value as MeetingStatus | 'all')}>
+            <select value={status} onChange={(e) => setStatus(e.target.value as MeetingPhase | 'all')}>
               {STATUS.map((s) => (
                 <option key={s} value={s}>
-                  {s === 'all' ? 'All Statuses' : s === 'scheduled' ? 'Scheduled' : s === 'completed' ? 'Completed' : 'Cancelled'}
+                  {STATUS_LABEL[s]}
                 </option>
               ))}
             </select>
@@ -142,7 +155,11 @@ function AllMeetings() {
           </span>
           <h3>Meetings ({list.length})</h3>
           <span className="spacer" />
-          <span className="hint">{list.filter((m) => m.status === 'scheduled').length} scheduled · {list.filter((m) => m.status === 'completed').length} completed</span>
+          <span className="hint">
+            {list.filter((m) => meetingPhase(m, now) === 'upcoming').length} scheduled ·{' '}
+            {list.filter((m) => meetingPhase(m, now) === 'missed').length} missed ·{' '}
+            {list.filter((m) => meetingPhase(m, now) === 'completed').length} completed
+          </span>
         </div>
         <div className="tbl-wrap">
           <table className="tbl">
@@ -193,11 +210,13 @@ function AllMeetings() {
                       <FacePile ids={m.participantIds} employees={db.employees} />
                     </td>
                     <td>
-                      <MeetingBadge s={m.status} />
+                      <span className={`bdg ${PHASE_BADGES[meetingPhase(m, now)].cls}`}>
+                        {PHASE_BADGES[meetingPhase(m, now)].label}
+                      </span>
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', position: 'relative' }}>
-                        {m.meetingLink && m.status === 'scheduled' && (
+                        {m.meetingLink && canJoinNow(m, now) && (
                           <button className="btn-join" onClick={() => setModalMeeting(m)}>
                             ▶ Join
                           </button>

@@ -4,7 +4,8 @@
  * ======================================================================= */
 import React from 'react';
 import { X } from 'lucide-react';
-import type { Employee, MeetingStatus, ActionStatus, Priority, Attachment } from '@/lib/meetings/types';
+import type { Employee, MeetingStatus, ActionStatus, Priority, Attachment, Meeting } from '@/lib/meetings/types';
+import { meetingPhase, PHASE_BADGES, type NowParts } from '@/lib/meetings/status';
 import { useApp } from './DataProvider';
 
 /* ------------------------------ Avatar / faces -------------------------- */
@@ -35,6 +36,7 @@ export function FacePile({ ids, employees, max = 3 }: { ids: string[]; employees
 }
 
 /* ------------------------------ badges ---------------------------------- */
+/** Stored-status badge (kept for raw data views). */
 export function MeetingBadge({ s }: { s: MeetingStatus }) {
   const map: Record<MeetingStatus, { cls: string; label: string }> = {
     scheduled: { cls: 'blue', label: 'Scheduled' },
@@ -42,6 +44,15 @@ export function MeetingBadge({ s }: { s: MeetingStatus }) {
     cancelled: { cls: 'slate', label: 'Cancelled' },
   };
   const v = map[s];
+  return <span className={`bdg ${v.cls}`}>{v.label}</span>;
+}
+
+/** EFFECTIVE status badge — derives the phase from the company clock so a
+ * past meeting that nobody attended shows as Missed, not Scheduled. */
+export function PhaseBadge({ m, now }: { m: Meeting; now?: NowParts }) {
+  const { now: ctxNow } = useApp();
+  const phase = meetingPhase(m, now ?? ctxNow);
+  const v = PHASE_BADGES[phase];
   return <span className={`bdg ${v.cls}`}>{v.label}</span>;
 }
 
@@ -136,14 +147,20 @@ export function Menu({ items, onClose }: { items: { label: string; onClick: () =
 
 /* ------------------------------ toasts ----------------------------------- */
 export function Toasts() {
-  const { toasts } = useApp();
+  const { toasts, dismissToast } = useApp();
   if (toasts.length === 0) return null;
   return (
     <div className="toasts">
       {toasts.map((t) => (
         <div key={t.id} className={`toast${t.kind === 'error' ? ' err' : ''}`}>
-          {t.kind === 'error' ? '⚠' : '✓'}
-          {t.text}
+          <span style={{ flex: 1 }}>{t.kind === 'error' ? '⚠' : '✓'} {t.text}</span>
+          <button
+            aria-label="Dismiss notification"
+            onClick={() => dismissToast(t.id)}
+            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', display: 'inline-flex', padding: 0, marginLeft: 6, opacity: 0.6 }}
+          >
+            <X size={11} />
+          </button>
         </div>
       ))}
     </div>
