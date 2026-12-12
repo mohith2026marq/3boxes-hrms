@@ -3,6 +3,7 @@ import { getPlatformDb, getDbForTenant, getDbForTenantById } from '@/lib/tenant-
 import { verifyPassword, createToken, hashPassword, REMEMBER_TOKEN_TTL, SESSION_TOKEN_TTL, authTokenCookieHeader } from '@/lib/auth';
 import { getHiddenSlugsForRequest, isTestPlatformHost, isLocalDevHost } from '@/lib/tenant-filter';
 import { isPersonalEmail } from '@/lib/validators';
+import { withDbRetry, isTransientDbError } from '@/lib/db-retry';
 
 function corsHeaders() {
   return {
@@ -88,10 +89,17 @@ export async function POST(request: Request) {
     let subdomainTenantId: string | null = null;
 
     if (tenantSlug) {
-      const subdomainTenant = await getPlatformDb().tenant.findUnique({
-        where: { slug: tenantSlug },
-        select: { id: true, status: true, name: true },
-      });
+      // Retry the subdomain-tenant validation: Neon computes sleep when idle and
+      // a cold first query (or an account compute-quota blip) can fail outright.
+      // A single-shot failure here used to bubble to the catch-all and users saw
+      // an opaque "Internal server error" (500) with correct credentials.
+      const subdomainTenant = await withDbRetry(
+        () => getPlatformDb().tenant.findUnique({
+          where: { slug: tenantSlug },
+          select: { id: true, status: true, name: true },
+        }),
+        'login-subdomain-tenant',
+      );
       if (subdomainTenant) {
         // ─── Tenant status check ───
         // Super admins log in via the platform domain (no tenant slug) so this
@@ -177,10 +185,13 @@ export async function POST(request: Request) {
         // linked User by userId. Otherwise, the original email-based lookup.
         let tenantUser = null;
         if (email) {
-          tenantUser = await tenantDbForLogin.user.findUnique({
-            where: { email },
-            select: userSelect,
-          });
+          tenantUser = await withDbRetry(
+            () => tenantDbForLogin.user.findUnique({
+              where: { email },
+              select: userSelect,
+            }),
+            'login-tenant-user',
+          );
         } else if (employeeIdInput) {
           // Task 127: Employee ID OR MOBILE NUMBER lookup. The mobile app's
           // sign-in screen has a country-code selector; digit-only identities
@@ -200,30 +211,39 @@ export async function POST(request: Request) {
             }
             if (identityDigits.length > 10) phoneCandidates.add(identityDigits.slice(-10));
           }
-          const emp = await tenantDbForLogin.employee.findFirst({
-            where: {
-              OR: [
-                { employeeId: { equals: employeeIdInput, mode: 'insensitive' } },
-                ...(phoneCandidates.size > 0 ? [{ phone: { in: [...phoneCandidates] } }] : []),
-              ],
-            },
-            select: { userId: true },
-          }).catch(() => null);
+          const emp = await withDbRetry(
+            () => tenantDbForLogin.employee.findFirst({
+              where: {
+                OR: [
+                  { employeeId: { equals: employeeIdInput, mode: 'insensitive' } },
+                  ...(phoneCandidates.size > 0 ? [{ phone: { in: [...phoneCandidates] } }] : []),
+                ],
+              },
+              select: { userId: true },
+            }),
+            'login-tenant-employee-id',
+          ).catch(() => null);
           if (emp?.userId) {
-            tenantUser = await tenantDbForLogin.user.findUnique({
-              where: { id: emp.userId },
-              select: userSelect,
-            });
+            tenantUser = await withDbRetry(
+              () => tenantDbForLogin.user.findUnique({
+                where: { id: emp.userId as string },
+                select: userSelect,
+              }),
+              'login-tenant-user-by-id',
+            );
           }
         }
         if (tenantUser) {
           user = tenantUser;
           db = tenantDbForLogin;
           // Resolve tenant info from platform DB (Tenant model is platform-level)
-          userTenant = await platformDb.tenant.findUnique({
-            where: { id: tenantUser.tenantId },
-            select: tenantSelect.select,
-          });
+          userTenant = await withDbRetry(
+            () => platformDb.tenant.findUnique({
+              where: { id: tenantUser.tenantId as string },
+              select: tenantSelect.select,
+            }),
+            'login-user-tenant',
+          );
         }
       } catch (tenantLookupErr) {
         console.error('[Login] Tenant DB lookup failed:', tenantLookupErr);
@@ -234,10 +254,13 @@ export async function POST(request: Request) {
     // Platform DB lookup (primary on the platform domain, fallback on tenant domains)
     // Email-based only — Employee rows don't live in the platform DB.
     if (!user && email) {
-      const platformUser = await platformDb.user.findUnique({
-        where: { email },
-        select: { ...userSelect, tenant: tenantSelect },
-      });
+      const platformUser = await withDbRetry(
+        () => platformDb.user.findUnique({
+          where: { email },
+          select: { ...userSelect, tenant: tenantSelect },
+        }),
+        'login-platform-user',
+      );
       if (platformUser) {
         user = platformUser;
         db = platformDb;
@@ -252,15 +275,21 @@ export async function POST(request: Request) {
     // the employee even when the User email doesn't match.
     if (!user && email) {
       try {
-        const empRow = await db.employee.findFirst({
-          where: { email: { equals: email, mode: 'insensitive' } },
-          select: { userId: true },
-        }).catch(() => null);
+        const empRow = await withDbRetry(
+          () => db.employee.findFirst({
+            where: { email: { equals: email, mode: 'insensitive' } },
+            select: { userId: true },
+          }),
+          'login-employee-fallback',
+        ).catch(() => null);
         if (empRow?.userId) {
-          const userViaEmp = await db.user.findUnique({
-            where: { id: empRow.userId },
-            select: { ...userSelect, tenant: tenantSelect },
-          }).catch(() => null);
+          const userViaEmp = await withDbRetry(
+            () => db.user.findUnique({
+              where: { id: empRow.userId },
+              select: { ...userSelect, tenant: tenantSelect },
+            }),
+            'login-employee-fallback-user',
+          ).catch(() => null);
           if (userViaEmp) {
             console.log(`[Login] User not found by email "${email}" — resolved via Employee table → userId ${empRow.userId}`);
             user = userViaEmp;
@@ -596,7 +625,7 @@ export async function POST(request: Request) {
           // Check the TrialRegistration for expiry
           const trialReg = await getPlatformDb().trialRegistration.findFirst({
             where: { tenantId: tenant.id },
-            select: { trialEnd: true, status: true },
+            select: { id: true, trialEnd: true, status: true },
           });
           if (trialReg && trialReg.trialEnd && new Date(trialReg.trialEnd) < new Date()) {
             // Trial has expired
@@ -746,18 +775,24 @@ export async function POST(request: Request) {
     let loginAvatar = user.avatar as string | null;
     if (user.role !== 'super_admin') {
       try {
-        const employee = await dataDb.employee.findUnique({
-          where: { userId: user.id },
-          select: { companyId: true, avatar: true },
-        });
+        const employee = await withDbRetry(
+          () => dataDb.employee.findUnique({
+            where: { userId: user.id },
+            select: { companyId: true, avatar: true },
+          }),
+          'login-employee-company',
+        );
         if (employee?.avatar) {
           loginAvatar = employee.avatar;
         }
         if (employee?.companyId) {
-          const company = await dataDb.company.findUnique({
-            where: { id: employee.companyId },
-            select: { id: true, name: true, code: true, logo: true, city: true, state: true, country: true },
-          });
+          const company = await withDbRetry(
+            () => dataDb.company.findUnique({
+              where: { id: employee.companyId },
+              select: { id: true, name: true, code: true, logo: true, city: true, state: true, country: true },
+            }),
+            'login-company',
+          );
           if (company) {
             companyData = {
               id: company.id,
@@ -779,13 +814,16 @@ export async function POST(request: Request) {
     // Super admin may have null tenantId (platform-level, not tied to any tenant)
     if (!user.tenant && user.tenantId) {
       try {
-        user.tenant = await getPlatformDb().tenant.findUnique({
-          where: { id: user.tenantId },
-          select: {
-            id: true, name: true, slug: true, plan: true,
-            currency: true, timezone: true, logo: true,
-          },
-        });
+        user.tenant = await withDbRetry(
+          () => getPlatformDb().tenant.findUnique({
+            where: { id: user.tenantId },
+            select: {
+              id: true, name: true, slug: true, plan: true,
+              currency: true, timezone: true, logo: true,
+            },
+          }),
+          'login-final-tenant',
+        );
       } catch (e) {
         console.error('[Login] Final tenant resolution failed:', e);
       }
@@ -844,6 +882,22 @@ export async function POST(request: Request) {
     );
   } catch (error) {
     console.error('Login error:', error);
+    // Transient DB-layer failure (Neon compute wake-up / account quota blip)
+    // that survived the bounded retries: report it HONESTLY and actionably —
+    // the credentials were never checked and retrying is the correct action.
+    // This is not masking: the route still fails loudly with a 5xx, the real
+    // error is logged above for the server logs, and the message states the
+    // actual condition instead of the old opaque "Internal server error".
+    if (isTransientDbError(error)) {
+      return NextResponse.json(
+        {
+          error:
+            'Login is temporarily unavailable — the database connection was interrupted (it is usually waking up or briefly at capacity). Please try again in a few seconds.',
+          code: 'LOGIN_DB_UNAVAILABLE',
+        },
+        { status: 503, headers: corsHeaders() }
+      );
+    }
     return NextResponse.json(
       { error: 'Internal server error', details: error instanceof Error ? error.message : 'Unknown error' },
       { status: 500, headers: corsHeaders() }
