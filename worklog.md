@@ -6445,3 +6445,14 @@ the app still connects to Supabase (startup log) and login returns the clean
 
 Recommendation: remove the Neon integration from the Vercel project
 (Dashboard → Integrations) so the stale env injection disappears entirely.
+
+## 2026-12-14 — fix: correct DATABASE_URL value set in Vercel project settings
+
+The DATABASE_URL the user had pasted was stored malformed (the first post-fix
+build still resolved the platform DB to the dead Neon host, i.e. the value
+wasn't a clean postgresql:// Supabase URL). Set the correct value via the
+Vercel API (sensitive var, production target):
+postgresql://postgres.<ref>:***@aws-1-ap-south-1.pooler.supabase.com:6543/postgres
+?sslmode=require&connect_timeout=10 — matching the Supabase dashboard's shared
+pooler string with the password percent-encoded. This marker commit re-triggers
+the production deploy so the corrected env takes effect.
