@@ -12,6 +12,37 @@
  */
 
 import { neon } from '@neondatabase/serverless';
+import { Pool } from 'pg';
+
+/** Build a SQL client for either provider: Neon → neon() serverless driver;
+ *  Supabase / plain PostgreSQL → node-postgres pool with the same
+ *  `sql.query(stmt, params)` call shape (row array). */
+function makeRuntimeSqlClient(connectionString: string) {
+  if (/\.neon\.tech(?::\d+|\/|$)/i.test(connectionString)) {
+    return neon(connectionString);
+  }
+  const cleaned = connectionString
+    .replace(/([?&])sslmode=[^&]*/gi, '$1')
+    .replace(/\?&+/i, '?')
+    .replace(/[?&]$/i, '');
+  const isLocal = /localhost|127\.0\.0\.1/.test(cleaned);
+  const pool = new Pool({
+    connectionString: cleaned,
+    max: 1,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    connectionTimeoutMillis: 20000,
+  });
+  const run = async (query: string, params: unknown[]) => (await pool.query(query, params as never[])).rows;
+  const sql = (async (strings: TemplateStringsArray | string, ...vals: unknown[]) => {
+    if (typeof strings === 'string' && vals.length === 0) return run(strings, []);
+    const parts = strings as TemplateStringsArray;
+    let q = parts[0];
+    for (let i = 0; i < vals.length; i++) q += '$' + (i + 1) + parts[i + 1];
+    return run(q, vals);
+  }) as unknown as ReturnType<typeof neon>;
+  (sql as unknown as { query: typeof run }).query = run;
+  return sql;
+}
 
 let lastSyncAt = 0;
 let lastSyncPromise: Promise<void> | null = null;
@@ -1629,13 +1660,16 @@ export async function ensureSchemaSynced(opts?: { statements?: string[] }): Prom
   // Referral heal set). This stays fast (a handful of idempotent DDL queries)
   // and is allowed even though the full sync below is disabled at runtime.
   if (opts?.statements?.length) {
+    // DATABASE_URL (Supabase) wins when it is a PostgreSQL URL — see
+    // src/lib/db.ts for the full rationale (Neon integration vars are
+    // fallbacks only).
+    const dbUrl = process.env.DATABASE_URL;
     const connectionString =
-      process.env.POSTGRES_PRISMA_URL ||
-      process.env.POSTGRES_URL ||
-      process.env.DATABASE_URL;
+      (dbUrl && dbUrl.startsWith('postgresql://')) ? dbUrl :
+        (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL);
     if (!connectionString || connectionString.startsWith('file:')) return;
     try {
-      const sql = neon(connectionString);
+      const sql = makeRuntimeSqlClient(connectionString);
       for (const stmt of opts.statements) {
         await sql.query(stmt, []).catch(() => null);
       }
@@ -1655,10 +1689,13 @@ export async function ensureSchemaSynced(opts?: { statements?: string[] }): Prom
   if (Date.now() - lastSyncAt < SYNC_TTL_MS) return;
 
   lastSyncPromise = (async () => {
+    // DATABASE_URL (Supabase) wins when it is a PostgreSQL URL — see
+    // src/lib/db.ts for the full rationale (Neon integration vars are
+    // fallbacks only).
+    const dbUrl = process.env.DATABASE_URL;
     const connectionString =
-      process.env.POSTGRES_PRISMA_URL ||
-      process.env.POSTGRES_URL ||
-      process.env.DATABASE_URL;
+      (dbUrl && dbUrl.startsWith('postgresql://')) ? dbUrl :
+        (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL);
 
     if (!connectionString) {
       console.warn('[runtime-sync] No DATABASE_URL — skipping');

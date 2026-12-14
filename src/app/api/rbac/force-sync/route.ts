@@ -15,7 +15,11 @@ export async function OPTIONS() {
 }
 
 function getNeonClient() {
-  const connectionString = process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.DATABASE_URL;
+  // DATABASE_URL (Supabase) wins when it is a PostgreSQL URL — see src/lib/db.ts.
+  const dbUrl = process.env.DATABASE_URL;
+  const connectionString = (dbUrl && dbUrl.startsWith('postgresql://'))
+    ? dbUrl
+    : (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL);
   if (!connectionString) throw new Error('No database connection string found');
   return neon(connectionString);
 }

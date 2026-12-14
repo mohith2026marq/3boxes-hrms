@@ -441,11 +441,14 @@ const EXTRA_STATEMENTS = [
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function main() {
+  // Resolution order (2026-12-14, Supabase migration): DATABASE_URL (the
+  // Supabase platform DB) wins when it is a PostgreSQL URL; the legacy Neon
+  // integration variables stay as fallbacks (see src/lib/db.ts rationale).
+  const dbUrl = process.env.DATABASE_URL;
   const platformUrl =
     process.env.TENANT_SYNC_PLATFORM_URL ||
-    process.env.POSTGRES_PRISMA_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.DATABASE_URL;
+    ((dbUrl && dbUrl.startsWith('postgresql://')) ? dbUrl :
+      (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL));
 
   if (!platformUrl) {
     console.warn('[tenant-sync] No platform DATABASE_URL — skipping tenant schema sync.');

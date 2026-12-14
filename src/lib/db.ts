@@ -27,18 +27,26 @@ const globalForDb = globalThis as unknown as {
   db: PrismaClient | undefined
 }
 
-// Priority: POSTGRES_PRISMA_URL (Neon pooled, the PLATFORM database `neondb`)
-// > POSTGRES_URL (Neon direct) > DATABASE_URL (fallback).
-// 2026-11-25 (restored): the platform DB must stay the real platform database
-// (`neondb` — Tenant "3 Boxes HRMS Demo" → group "TechCorp Global Group" with
-// TechCorp Global / ManufactPro Industries / HealthFirst Solutions). Commit
-// 685d112 briefly preferred DATABASE_URL (tenant_marq — the QA/seed database
-// holding the "Marq AI Tech Pvt Ltd" test tenant), which made the whole
-// platform show "Marq AI Tech" as the parent company instead of TechCorp
-// Global. QA still reaches tenant_marq locally via its own env vars, and a
-// tenant can always be routed to a dedicated DB through the TenantDatabase
-// registry (src/lib/tenant-db.ts) — never by repointing the platform DB.
-const connectionString = process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || process.env.DATABASE_URL
+// Resolution order (2026-12-14, Supabase migration): DATABASE_URL wins when it
+// is a PostgreSQL URL — it is the Supabase platform DB set in Vercel project
+// settings. The legacy Neon variables (POSTGRES_PRISMA_URL / POSTGRES_URL) are
+// injected by the leftover Neon Vercel integration and are kept only as
+// fallbacks. The previous Neon-preferred order made production dial a dead
+// Neon host (injected by the integration, invisible in the project env list)
+// even though DATABASE_URL pointed at the live Supabase database — every DB
+// route 500'd / LOGIN_DB_UNAVAILABLE.
+// (Historical note: before the Supabase switch, DATABASE_URL briefly pointed
+// at the QA tenant DB, which showed the wrong platform company — that is no
+// longer the case: the Supabase public schema holds the migrated platform DB,
+// the exact 1:1 copy of the old neondb platform content.)
+function resolveConnectionString(): string | undefined {
+  const dbUrl = process.env.DATABASE_URL
+  if (dbUrl && dbUrl.startsWith('postgresql://')) return dbUrl
+  // Legacy fallback: Neon integration vars (or non-postgres DATABASE_URL, e.g.
+  // a local SQLite file: path — in which case prefer the real Neon/Postgres URL).
+  return process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL || undefined
+}
+const connectionString = resolveConnectionString()
 
 // Safety log: print the connection string prefix so we can verify which DB is being used
 if (typeof window === 'undefined' && connectionString) {

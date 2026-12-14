@@ -65,14 +65,15 @@ function makeSqlClient(connectionString) {
 }
 
 async function main() {
+  // Resolution order (2026-12-14, Supabase migration): DATABASE_URL (the
+  // Supabase platform DB set in Vercel) wins when it is a PostgreSQL URL; the
+  // legacy Neon integration variables stay as fallbacks — the Neon-preferred
+  // order made builds/runtime dial a dead Neon host injected by the leftover
+  // Neon Vercel integration even though DATABASE_URL was the live Supabase DB.
+  const dbUrl = process.env.DATABASE_URL;
   const connectionString =
-    // POSTGRES_PRISMA_URL (Neon pooled) is the PLATFORM database (neondb) and
-    // wins — keep schema-sync on the same DB the app reads (src/lib/db.ts).
-    // 2026-11-25: briefly preferred DATABASE_URL (tenant_marq QA copy) which
-    // synced the QA database instead of the platform — reverted.
-    process.env.POSTGRES_PRISMA_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.DATABASE_URL;
+    (dbUrl && dbUrl.startsWith('postgresql://')) ? dbUrl :
+    (process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL);
 
   if (!connectionString) {
     console.warn('[schema-sync] No DATABASE_URL — skipping schema sync.');

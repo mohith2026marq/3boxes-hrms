@@ -6419,3 +6419,29 @@ PostgreSQL project (aws-1-ap-south-1, shared pooler).
 Rollback: the original Neon databases are untouched; repointing DATABASE_URL
 back to the Neon platform URL (and the registry rows) restores the previous
 state.
+
+## 2026-12-14 — fix: legacy Neon integration vars overrode DATABASE_URL (production)
+
+First post-migration deploy still returned LOGIN_DB_UNAVAILABLE on production.
+Root cause: the leftover Neon Vercel integration injects POSTGRES_PRISMA_URL /
+POSTGRES_URL into the build AND runtime environment (they do not appear in the
+project env-var list), and db.ts preferred them over DATABASE_URL — so
+production dialed a dead ap-southeast-1 Neon host instead of the live Supabase
+DB. Build log proof: schema-sync connected to ep-round-night-a1lf29n6-pooler
+instead of the Supabase pooler.
+
+Fix: resolution order flipped wherever these vars are read — DATABASE_URL wins
+whenever it is a postgresql:// URL (it is the Supabase platform DB in Vercel
+project settings); the Neon integration vars remain as fallbacks only. Applied
+in src/lib/db.ts, src/lib/tenant-db-provision.ts, src/lib/schema-sync.ts
+(runtime targeted-heal path also now picks a provider-aware SQL client — pg
+pool for Supabase instead of neon()), scripts/schema-sync.js,
+scripts/tenant-schema-sync.js, src/app/api/rbac/force-sync/route.ts and
+src/app/api/debug/schema/route.ts.
+
+Verified locally by injecting fake POSTGRES_PRISMA_URL/POSTGRES_URL values:
+the app still connects to Supabase (startup log) and login returns the clean
+401 (user found, password wrong) instead of LOGIN_DB_UNAVAILABLE.
+
+Recommendation: remove the Neon integration from the Vercel project
+(Dashboard → Integrations) so the stale env injection disappears entirely.

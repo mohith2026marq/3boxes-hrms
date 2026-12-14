@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "src/lib/db-adapter.ts",
+    "src/lib/db.ts",
+    "src/lib/tenant-db.ts",
+    "src/lib/tenant-db-provision.ts",
+    "src/lib/schema-sync.ts",
+    "src/app/api/rbac/force-sync/route.ts",
+    "src/app/api/debug/schema/route.ts"
+  ]
+}

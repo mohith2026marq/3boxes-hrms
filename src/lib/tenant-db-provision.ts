@@ -51,12 +51,15 @@ export interface ProvisionResult {
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
-/** Platform DB connection string (env priority mirrors src/lib/db.ts). */
+/** Platform DB connection string. DATABASE_URL (Supabase) wins when it is a
+ * PostgreSQL URL; the legacy Neon integration vars stay as fallbacks
+ * (see src/lib/db.ts for the full rationale). */
 function getPlatformUrl(): string {
+  const dbUrl = process.env.DATABASE_URL
+  if (dbUrl && dbUrl.startsWith('postgresql://')) return dbUrl
   const platformUrl = process.env.POSTGRES_PRISMA_URL ||
     process.env.POSTGRES_URL ||
-    process.env.DATABASE_URL ||
-    '';
+    ''
   if (!platformUrl || !platformUrl.startsWith('postgresql://')) {
     throw new Error('No valid PostgreSQL connection string found in env (POSTGRES_PRISMA_URL / POSTGRES_URL / DATABASE_URL)');
   }
