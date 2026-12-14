@@ -6361,3 +6361,61 @@ this repo (3boxes-hrms-mohith-87b2.vercel.app):
   should re-test login from their browser — correct credentials now either
   succeed (DB reachable), retry through a transient blip, or show the new
   actionable message instead of "Internal server error".
+
+## 2026-12-14 — Neon → Supabase PostgreSQL migration (database switch)
+
+Full database migration from Neon (suspended/unreachable — the root cause of the
+login "Internal server error" / LOGIN_DB_UNAVAILABLE 503s) to the new Supabase
+PostgreSQL project (aws-1-ap-south-1, shared pooler).
+
+**Database side (done directly against Supabase, outside this repo):**
+- Backups: pg_dump of all 4 source databases (neondb platform + 3 dedicated
+  tenant DBs) kept under the migration workspace; source counts recorded.
+- Structure: platform DB restored into the `public` schema; each dedicated
+  tenant DB became a SCHEMA in the single Supabase `postgres` database
+  (tenant_marqaitechgroup, tenant_3boxes-hrms-demo, tenant_demo) + one LOGIN
+  ROLE per tenant (app_marqaitechgroup, app_3boxes_demo, app_test_demo) with
+  role-level search_path, USAGE/CREATE grants and default privileges.
+- Data: all 1,416 tables migrated with row counts verified 1:1 against the
+  recorded source counts (0 missing, 0 extra, 0 mismatched; only LoginActivity
+  +1 from the post-migration login verification). FKs, indexes and constraints
+  recreated from the source catalogs.
+- TenantDatabase registry rows updated to the Supabase pooler URLs with the
+  per-tenant `?schema=` parameter (see below).
+
+**Code side (this commit):**
+- NEW src/lib/db-adapter.ts — single source of truth for adapter selection:
+  Neon hosts → PrismaNeon; Supabase/plain PostgreSQL → PrismaPg (TLS on,
+  Supabase private-CA chain validation skipped; sslmode stripped because
+  pg-connection-string maps sslmode=require to full verification).
+- CRITICAL fix: the Prisma query compiler schema-QUALIFIES table references
+  (default "public"), so tenant connections carry `?schema=<tenant schema>` —
+  extractSchemaParam() strips it from the URL and passes it to PrismaPg as
+  `{ schema }`. Without it every tenant query compiled to `FROM "public"."User"`
+  and failed with `permission denied for table ...` (42501) — the role's
+  search_path GUC alone is not enough for Prisma's qualified SQL.
+- src/lib/db.ts + src/lib/tenant-db.ts now use the shared createDbAdapter()
+  (Neon adapter wiring removed from both).
+- src/lib/tenant-db-provision.ts: provisioning is provider-aware — Supabase
+  (schema + role + grants + DDL pushed as the tenant role, registry string
+  carries ?schema=) vs legacy Neon CREATE DATABASE path (kept for rollback
+  compatibility). dropTenantDatabase mirrors both paths.
+- scripts/schema-sync.js + scripts/tenant-schema-sync.js: dual-provider
+  makeSqlClient() (Neon serverless driver or node-postgres pool with the same
+  call shapes) so build-time schema sync works on Supabase.
+- .env.example documents the DATABASE_URL (Supabase) setup.
+
+**Verification (local dev server → Supabase):**
+- E2E suite 33/33 across all 16 modules: auth (login/me/logout), dashboard
+  (real stats), employees, attendance, leave (apply + persistence), payroll,
+  recruitment, documents, chat rooms, meetings (create/update/status/delete),
+  meeting rooms, action items (create/status/delete), calendar, analytics,
+  audit log, departments (create/delete). FK integrity exercised (invalid
+  leaveTypeId correctly rejected). Test records cleaned up; the temporary
+  E2E password on the QA login user was restored to its original hash.
+- Vercel env: DATABASE_URL (production) → Supabase pooler; legacy Neon
+  variables absent, so the platform DB resolves to Supabase on deploy.
+
+Rollback: the original Neon databases are untouched; repointing DATABASE_URL
+back to the Neon platform URL (and the registry rows) restores the previous
+state.

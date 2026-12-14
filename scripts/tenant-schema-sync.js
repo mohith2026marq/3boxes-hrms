@@ -32,6 +32,48 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
+const { Pool } = require('pg');
+
+/** True when the connection string points at a Neon host. */
+function isNeonUrl(cs) {
+  return /\.neon\.tech(?::\d+|\/|$)/i.test(String(cs));
+}
+
+/**
+ * Build a SQL client for either provider:
+ *  - Neon hosts    → neon() serverless driver (legacy)
+ *  - Supabase/pg   → node-postgres pool exposing the same call shapes
+ *    (`sql\`template\`` and `sql.query(stmt, params)` → row array).
+ * sslmode is stripped because pg-connection-string maps `sslmode=require` to
+ * full chain verification, which fails against Supabase's private CA — the
+ * explicit ssl option below governs TLS instead (encryption on).
+ */
+function makeSqlClient(connectionString) {
+  if (isNeonUrl(connectionString)) {
+    return neon(connectionString);
+  }
+  const cleaned = String(connectionString)
+    .replace(/([?&])sslmode=[^&]*/gi, '$1')
+    .replace(/\?&+/i, '?')
+    .replace(/[?&]$/i, '');
+  const isLocal = /localhost|127\.0\.0\.1/.test(cleaned);
+  const pool = new Pool({
+    connectionString: cleaned,
+    max: 1,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    connectionTimeoutMillis: 20000,
+  });
+  const run = async (query, params) => (await pool.query(query, params)).rows;
+  const sql = async (strings, ...vals) => {
+    if (typeof strings === 'string' && vals.length === 0) return run(strings, []);
+    let q = strings[0];
+    for (let i = 0; i < vals.length; i++) q += '$' + (i + 1) + strings[i + 1];
+    return run(q, vals);
+  };
+  sql.query = run;
+  sql.end = async () => { try { await pool.end(); } catch { /* already closed */ } };
+  return sql;
+}
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -195,7 +237,7 @@ function indexName(model, fields, unique) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function syncOneDatabase(label, connectionString, models, log) {
-  const sql = neon(connectionString);
+  const sql = makeSqlClient(connectionString);
   const masked = String(connectionString).replace(/\/\/([^:]+):[^@]+@/, '//***:***@');
   log(`  connecting: ${masked.substring(0, 75)}`);
 
@@ -419,7 +461,7 @@ async function main() {
     .update(fs.readFileSync(__filename))
     .digest('hex');
 
-  const platform = neon(platformUrl);
+  const platform = makeSqlClient(platformUrl);
 
   let tenants = [];
   try {

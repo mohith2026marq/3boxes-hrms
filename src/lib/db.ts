@@ -4,27 +4,24 @@
  * ⚠️  DO NOT create separate PrismaClient instances elsewhere.
  * ⚠️  Always import `db` from '@/lib/db' — never from '@/lib/prisma'.
  *
- * DATABASE CONNECTION PRIORITY (set by Vercel Neon integration):
- *   1. POSTGRES_PRISMA_URL  — Neon pooled connection (recommended for serverless)
- *   2. POSTGRES_URL         — Neon direct connection
- *   3. DATABASE_URL         — Fallback / local development
+ * DATABASE CONNECTION PRIORITY:
+ *   1. POSTGRES_PRISMA_URL  — Neon pooled connection (legacy Neon setup)
+ *   2. POSTGRES_URL         — Neon direct connection (legacy Neon setup)
+ *   3. DATABASE_URL         — Supabase PostgreSQL (current production) / local development
+ *
+ * Adapter routing (src/lib/db-adapter.ts): Neon hosts get the Neon serverless
+ * adapter; Supabase / plain PostgreSQL get the standard pg adapter.
  *
  * To prevent connecting to the WRONG database:
- *   - On Vercel: Check Project Settings → Environment Variables → ensure the Neon
- *     integration points to the CORRECT Neon project (3Boxes HRMS, not any other).
- *   - Locally: Ensure .env contains the correct DATABASE_URL for this project.
+ *   - On Vercel: check Project Settings → Environment Variables. Production
+ *     now uses DATABASE_URL (Supabase) — the legacy Neon integration variables
+ *     were removed from the Vercel project.
+ *   - Locally: Ensure .env.local contains the correct DATABASE_URL for this project.
  *   - The startup log below will print a prefix of the connection string so you
  *     can verify the database name at a glance.
  */
 import { PrismaClient } from '@/generated/prisma/client'
-import { PrismaNeon } from '@prisma/adapter-neon'
-import { PrismaPg } from '@prisma/adapter-pg'
-import { neonConfig } from '@neondatabase/serverless'
-import wsModule from 'ws'
-
-// Node-side Neon fix: explicit WebSocket constructor for the serverless
-// driver (native WebSocket can be unavailable/shimmed in some runtimes).
-neonConfig.webSocketConstructor = wsModule as unknown as typeof WebSocket
+import { createDbAdapter } from '@/lib/db-adapter'
 
 const globalForDb = globalThis as unknown as {
   db: PrismaClient | undefined
@@ -58,17 +55,10 @@ function createPrismaClient() {
       return createFallbackProxy()
     }
 
-    // Local development uses the standard pg adapter. This avoids the Neon
-    // serverless WebSocket path, which can fail under the local Next.js
-    // bundler with `bufferUtil.mask is not a function`, while still allowing
-    // the same Neon PostgreSQL URL to be used for local verification.
-    if (process.env.NODE_ENV !== 'production' || /localhost|127\.0\.0\.1|\[::1\]/i.test(connectionString)) {
-      const adapter = new PrismaPg({ connectionString })
-      return new PrismaClient({ adapter })
-    }
-
-    // Use Neon serverless adapter for Vercel compatibility
-    const adapter = new PrismaNeon({ connectionString })
+    // Adapter routing (src/lib/db-adapter.ts): Neon production hosts use the
+    // Neon serverless adapter; Supabase / plain PostgreSQL / local development
+    // use the standard pg adapter (TCP — works on the Vercel Node runtime too).
+    const adapter = createDbAdapter(connectionString)
     return new PrismaClient({ adapter })
   } catch (error) {
     console.error('[3Boxes DB] Failed to create PrismaClient:', error)

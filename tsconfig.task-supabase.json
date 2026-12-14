@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "src/lib/db-adapter.ts",
+    "src/lib/db.ts",
+    "src/lib/tenant-db.ts",
+    "src/lib/tenant-db-provision.ts"
+  ]
+}

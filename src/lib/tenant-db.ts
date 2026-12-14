@@ -46,35 +46,7 @@
  */
 
 import { PrismaClient } from '@/generated/prisma/client'
-import { PrismaNeon } from '@prisma/adapter-neon'
-import { PrismaPg } from '@prisma/adapter-pg'
-import { neonConfig } from '@neondatabase/serverless'
-import wsModule from 'ws'
-
-// Local development (plain PostgreSQL on localhost) needs the standard pg
-// adapter — the Neon serverless driver only speaks Neon's HTTP/WebSocket
-// protocol. Neon URLs (production) are unaffected.
-function createDbAdapter(connectionString: string) {
-  if (process.env.NODE_ENV !== 'production' || /localhost|127\.0\.0\.1|\[::1\]/i.test(connectionString)) {
-    return new PrismaPg({ connectionString })
-  }
-  // Task 78: some tenant registry rows carry `channel_binding=require` (Neon
-  // default in some console copies). The neon HTTP driver path used in the
-  // Vercel runtime cannot complete the SCRAM channel-binding handshake for
-  // those rows, so every tenant query 503s (DB_UNAVAILABLE) — while the same
-  // string works from local scripts. Strip the parameter defensively; the
-  // connection stays TLS-encrypted via sslmode=require.
-  const sanitized = connectionString
-    .replace(/([?&])channel_binding=[^&]*&?/, '$1')
-    .replace(/\?&/, '?')
-    .replace(/[?&]$/, '')
-  return new PrismaNeon({ connectionString: sanitized })
-}
-
-// Node-side Neon fix: the serverless driver needs an explicit WebSocket
-// constructor outside edge runtimes. Native WebSocket can be unavailable or
-// shimmed in some Node/Next runtimes — the `ws` package is always reliable.
-neonConfig.webSocketConstructor = wsModule as unknown as typeof WebSocket
+import { createDbAdapter } from '@/lib/db-adapter'
 import { db as platformDb } from '@/lib/db'
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth'
 import { DEMO_HIDDEN_SLUGS, isTestPlatformHost, isLocalDevHost } from '@/lib/tenant-filter'

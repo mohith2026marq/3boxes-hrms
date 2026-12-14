@@ -20,6 +20,49 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
+const { Pool } = require('pg');
+
+/** True when the connection string points at a Neon host. */
+function isNeonUrl(cs) {
+  return /\.neon\.tech(?::\d+|\/|$)/i.test(String(cs));
+}
+
+/**
+ * Build a SQL client for either provider:
+ *  - Neon hosts    → neon() serverless driver (legacy)
+ *  - Supabase/pg   → node-postgres pool exposing the same `sql\`template\`` and
+ *    `sql.query(stmt, params)` call shapes (both resolve to the row array).
+ * Supabase speaks the standard PostgreSQL wire protocol; sslmode is stripped
+ * because pg-connection-string maps `sslmode=require` to full chain
+ * verification, which fails against Supabase's private CA — the explicit
+ * ssl option below governs TLS instead (encryption on).
+ */
+function makeSqlClient(connectionString) {
+  if (isNeonUrl(connectionString)) {
+    return neon(connectionString);
+  }
+  const cleaned = String(connectionString)
+    .replace(/([?&])sslmode=[^&]*/gi, '$1')
+    .replace(/\?&+/i, '?')
+    .replace(/[?&]$/i, '');
+  const isLocal = /localhost|127\.0\.0\.1/.test(cleaned);
+  const pool = new Pool({
+    connectionString: cleaned,
+    max: 1,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+    connectionTimeoutMillis: 20000,
+  });
+  const run = async (query, params) => (await pool.query(query, params)).rows;
+  const sql = async (strings, ...vals) => {
+    if (typeof strings === 'string' && vals.length === 0) return run(strings, []);
+    let q = strings[0];
+    for (let i = 0; i < vals.length; i++) q += '$' + (i + 1) + strings[i + 1];
+    return run(q, vals);
+  };
+  sql.query = run;
+  sql.end = async () => { try { await pool.end(); } catch { /* already closed */ } };
+  return sql;
+}
 
 async function main() {
   const connectionString =
@@ -50,7 +93,7 @@ async function main() {
   const masked = connectionString.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@');
   console.log(`[schema-sync] Connecting to: ${masked.substring(0, 70)}...`);
 
-  const sql = neon(connectionString);
+  const sql = makeSqlClient(connectionString);
 
   // Skip the full statement list when the schema files have not changed.
   // The first publish after a real schema change still runs every statement.
