@@ -54,6 +54,15 @@
 .meetings-root .sb-user .who{line-height:1.2;overflow:hidden}
 .meetings-root .sb-user .who b{display:block;font-size:10.5px;color:#fff;white-space:nowrap}
 .meetings-root .sb-user .who small{font-size:8.5px;color:#7e93a8}
+/* Issue 3 — logout icon beside the sidebar profile name (real logout). */
+.meetings-root .sb-logout{margin-left:auto;flex:none;width:24px;height:24px;border-radius:8px;background:rgba(148,163,184,.14);border:none;color:#93a7ba;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background .15s,color .15s}
+.meetings-root .sb-logout:hover{background:rgba(239,68,68,.18);color:#fca5a5}
+.meetings-root .sb-logout:disabled{opacity:.5;cursor:default}
+.meetings-root .sb-logout svg{width:12px;height:12px}
+/* Issue 4 — stored profile photo fills the avatar circle; initials
+ * stay the fallback when no photo exists. */
+.meetings-root .avatar .avatar-photo{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.meetings-root .sidebar.collapsed .sb-logout{display:none}
 .meetings-root .sb-foot{padding:6px 12px 10px;font-size:8px;color:#5d7590}
 .meetings-root .sb-foot svg{width:9px;height:9px;vertical-align:-1px;margin-right:2px;fill:#5d7590}
 

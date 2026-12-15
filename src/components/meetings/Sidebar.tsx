@@ -1,17 +1,21 @@
 'use client';
 /* =========================================================================
  * Sidebar — matches the approved prototype design (navy rail, green
- * active pill, NEW badge on Meetings Dashboard).
+ * active pill, NEW badge on Meetings Dashboard). The bottom profile block
+ * shows the signed-in HRMS user (name + role) with a logout icon that
+ * performs the REAL logout (existing auth store: server logout record,
+ * token + cookie cleared, redirect to /login).
  * ======================================================================= */
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Home, LayoutGrid, Boxes, Users, MessageSquare, Phone, Mail, Share2, ClipboardList,
   BookOpen, Folder, CalendarPlus, CalendarCheck, DoorOpen, FileText, ListChecks,
-  Settings, Bell, ChevronDown, Zap, RotateCcw,
+  Settings, Bell, ChevronDown, Zap, RotateCcw, LogOut,
 } from 'lucide-react';
 import { useApp } from './DataProvider';
+import { useAuthStore } from '@/store/authStore';
 
 interface NavEntry {
   label: string;
@@ -73,6 +77,56 @@ function ResetDemoLink() {
   );
 }
 
+function SbUser() {
+  const router = useRouter();
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+  const [busy, setBusy] = useState(false);
+
+  /* Real logout — the existing HRMS auth implementation: POST /api/auth/logout
+   * (loginActivity record + cookie cleared) then the client token storage is
+   * cleared and the visitor lands on /login. No parallel auth system. */
+  const onLogout = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await logout();
+    } finally {
+      router.push('/login');
+    }
+  };
+
+  const name = user?.name || 'Signed-out visitor';
+  const role = (user?.role || 'guest').replace(/_/g, ' ');
+
+  return (
+    <div className="sb-user">
+      <div className="avatar" style={{ background: 'linear-gradient(135deg,#0ea5e9,#22c55e)' }}>
+        {(user?.name || 'TA')
+          .split(' ')
+          .map((w) => w[0] || '')
+          .join('')
+          .slice(0, 2)
+          .toUpperCase()}
+        <span className="dot" />
+      </div>
+      <div className="who">
+        <b>{name}</b>
+        <small>{role}</small>
+      </div>
+      <button
+        className="sb-logout"
+        onClick={onLogout}
+        title="Logout"
+        aria-label="Logout"
+        disabled={busy}
+        type="button"
+      >
+        <LogOut size={12} />
+      </button>
+    </div>
+  );
+}
 export default function Sidebar({ open, collapsed = false, onClose }: { open: boolean; collapsed?: boolean; onClose: () => void }) {
   const path = usePathname() || '';
   const isActive = (href: string) => (href === '/' ? path === '/' : path === href);
@@ -118,15 +172,7 @@ export default function Sidebar({ open, collapsed = false, onClose }: { open: bo
             <Item key={e.label} entry={e} active={false} />
           ))}
         </div>
-        <div className="sb-user">
-          <div className="avatar" style={{ background: 'linear-gradient(135deg,#0ea5e9,#22c55e)' }}>
-            TA<span className="dot" />
-          </div>
-          <div className="who">
-            <b>Tenant Admin</b>
-            <small>HR Administrator</small>
-          </div>
-        </div>
+        <SbUser />
         <div className="sb-foot">
           <Zap size={9} fill="#5d7590" />
           Powered by 3Boxes HRMS

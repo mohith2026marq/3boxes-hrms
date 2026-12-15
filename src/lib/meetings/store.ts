@@ -6,7 +6,7 @@
  * same consistent data. Persistence: localStorage. When the real backend is
  * ready, swap this implementation behind the same method signatures.
  * ======================================================================= */
-import type { Database, Meeting, MeetingInput, RoomBooking, BookingInput, Minutes, MinutesInput, ActionItem, ActionItemInput, ID } from './types';
+import type { Database, Meeting, MeetingInput, Room, RoomInput, RoomBooking, BookingInput, Minutes, MinutesInput, ActionItem, ActionItemInput, ID } from './types';
 import { ConflictError } from './types';
 import { buildSeedDatabase } from './seed';
 import { overlaps, roomConflict, uid, nowStamp, toMin, periodRange, inPeriod, fmtBytes, extKind } from './utils';
@@ -253,6 +253,100 @@ class MeetingsStore {
     db.bookings = db.bookings.filter((b) => b.id !== id);
     this.persist();
     this.emit();
+  }
+
+  /* --------------------------- room management --------------------------- */
+  /* Prototype-mode mirror of the server rules: unique names, image '' →
+   * default, upcoming activity blocks delete, history retires the room. */
+
+  createRoom(input: RoomInput): Room {
+    const db = this.getDb();
+    const name = input.name.trim();
+    if (!name) throw new ConflictError('Room name is required.');
+    if (!Number.isFinite(input.capacity) || input.capacity < 1) throw new ConflictError('Room capacity must be at least 1.');
+    if ([...(db.rooms || []), ...(db.allRooms || [])].some((r) => r.name.toLowerCase() === name.toLowerCase())) {
+      throw new ConflictError('A meeting room with this name already exists.');
+    }
+    const room: Room = {
+      id: uid('room'),
+      name,
+      capacity: Math.round(input.capacity),
+      facilities: input.facilities,
+      image: input.image || '/rooms/default-room.png',
+      description: input.description,
+      location: input.location,
+      isActive: input.isActive === false ? false : true,
+    };
+    db.rooms.push(room);
+    db.allRooms = [...(db.allRooms || db.rooms), room];
+    this.persist();
+    this.emit();
+    return room;
+  }
+
+  updateRoom(id: ID, input: Partial<RoomInput>): Room {
+    const db = this.getDb();
+    const idx = db.rooms.findIndex((r) => r.id === id);
+    const allIdx = (db.allRooms || []).findIndex((r) => r.id === id);
+    if (idx === -1 && allIdx === -1) throw new ConflictError('Meeting room not found.');
+    const current = idx !== -1 ? db.rooms[idx] : (db.allRooms || [])[allIdx];
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (!name) throw new ConflictError('Room name is required.');
+      const dupe = [...db.rooms, ...(db.allRooms || [])].some((r) => r.id !== id && r.name.toLowerCase() === name.toLowerCase());
+      if (dupe) throw new ConflictError('A meeting room with this name already exists.');
+    }
+    const next: Room = {
+      ...current,
+      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(input.capacity != null ? { capacity: Math.round(input.capacity) } : {}),
+      ...(input.facilities !== undefined ? { facilities: input.facilities } : {}),
+      ...(input.image !== undefined ? { image: input.image || '/rooms/default-room.png' } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.location !== undefined ? { location: input.location } : {}),
+      ...(input.isActive !== undefined ? { isActive: input.isActive === true } : {}),
+    };
+    if (idx !== -1) db.rooms[idx] = next;
+    if (allIdx !== -1) {
+      const all = db.allRooms || [];
+      all[allIdx] = next;
+      db.allRooms = all;
+    } else if (db.allRooms) {
+      db.allRooms = [...db.allRooms, next];
+    }
+    this.persist();
+    this.emit();
+    return next;
+  }
+
+  deleteRoom(id: ID): 'deleted' | 'retired' {
+    const db = this.getDb();
+    const room = db.rooms.find((r) => r.id === id) || (db.allRooms || []).find((r) => r.id === id);
+    if (!room) throw new ConflictError('Meeting room not found.');
+    const today = new Date().toISOString().slice(0, 10);
+    const upcoming =
+      db.bookings.filter((b) => b.roomId === id && b.date >= today).length +
+      db.meetings.filter((m) => m.roomId === id && m.status !== 'cancelled' && m.date >= today).length;
+    if (upcoming > 0) {
+      throw new ConflictError(`This room cannot be removed — it has ${upcoming} upcoming reservation${upcoming === 1 ? '' : 's'} or meeting${upcoming === 1 ? '' : 's'}. Cancel or reschedule them first.`);
+    }
+    const history =
+      db.bookings.filter((b) => b.roomId === id).length +
+      db.meetings.filter((m) => m.roomId === id).length;
+    if (history > 0) {
+      // Retire: leaves the bookable set but stays in allRooms for history.
+      db.rooms = db.rooms.filter((r) => r.id !== id);
+      room.isActive = false;
+      db.allRooms = [...(db.allRooms || []), room].filter((r, i, arr) => arr.findIndex((x) => x.id === r.id) === i);
+      this.persist();
+      this.emit();
+      return 'retired';
+    }
+    db.rooms = db.rooms.filter((r) => r.id !== id);
+    db.allRooms = (db.allRooms || []).filter((r) => r.id !== id);
+    this.persist();
+    this.emit();
+    return 'deleted';
   }
 
   /* ------------------------------- minutes ------------------------------ */

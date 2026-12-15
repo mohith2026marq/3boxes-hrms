@@ -24,7 +24,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { store, STORE_KEY } from '@/lib/meetings/store';
 import { serverStore } from '@/lib/meetings/server-store';
 import { SEED_MEETING_IDS, SEED_BOOKING_IDS, SEED_MINUTE_IDS, SEED_ACTION_IDS, ROOMS } from '@/lib/meetings/seed';
-import type { Database, MeetingInput, BookingInput, MinutesInput, ActionItemInput, Meeting, RoomBooking, Minutes, ActionItem, Attachment } from '@/lib/meetings/types';
+import type { Database, MeetingInput, BookingInput, MinutesInput, ActionItemInput, RoomInput, Meeting, Room, RoomBooking, Minutes, ActionItem, Attachment } from '@/lib/meetings/types';
 import { browserNow, shiftNow, type NowParts } from '@/lib/meetings/status';
 import { getAuthHeaders } from '@/lib/token-storage';
 import { useCompanyContextStore } from '@/store/companyContextStore';
@@ -47,6 +47,9 @@ const MIGRATION_FLAG = '3boxes-hrms-meetings-server-migrated-v1';
 interface Ctx {
   db: Database | null;
   mode: DataMode | null;
+  /** Signed-in caller's role from GET /api/meetings/me (server mode) —
+   * drives the admin-only room management controls. */
+  role: string | null;
   toasts: Toast[];
   toast: (text: string, kind?: Toast['kind']) => void;
   dismissToast: (id: number) => void;
@@ -63,6 +66,9 @@ interface Ctx {
     createBooking: (i: BookingInput) => Promise<RoomBooking | undefined>;
     updateBooking: (id: string, i: BookingInput) => Promise<RoomBooking | undefined>;
     cancelBooking: (id: string) => Promise<void | undefined>;
+    createRoom: (i: RoomInput) => Promise<Room | undefined>;
+    updateRoom: (id: string, i: Partial<RoomInput>) => Promise<Room | undefined>;
+    deleteRoom: (id: string) => Promise<'deleted' | 'retired' | undefined>;
     createMinutes: (i: MinutesInput) => Promise<Minutes | undefined>;
     updateMinutes: (id: string, i: MinutesInput) => Promise<Minutes | undefined>;
     deleteMinutes: (id: string) => Promise<void | undefined>;
@@ -82,6 +88,7 @@ const DataContext = createContext<Ctx | null>(null);
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<Database | null>(null);
   const [mode, setMode] = useState<DataMode | null>(null);
+  const [role, setRole] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [serverNow, setServerNow] = useState<NowParts | null>(null);
   const [tick, setTick] = useState(0);
@@ -146,6 +153,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             setServerNow(data.serverNow);
           }
           setDb({ ...data, version: 1 });
+          // Caller's role (admin-only room management controls depend on it).
+          try {
+            const meRes = await fetch(sq ? `/api/meetings/me?${sq}` : '/api/meetings/me', { headers: getAuthHeaders() });
+            if (meRes.ok) {
+              const meData = (await meRes.json()) as { role?: string };
+              if (!cancelled && meData?.role) setRole(meData.role);
+            }
+          } catch {
+            /* role stays null — management controls stay hidden */
+          }
           return;
         }
       } catch {
@@ -375,6 +392,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       createBooking: (i) => wrap(async () => after(isServer() ? await serverStore.createBooking(i) : store.createBooking(i)), 'Room booked successfully'),
       updateBooking: (id, i) => wrap(async () => after(isServer() ? await serverStore.updateBooking(id, i) : store.updateBooking(id, i)), 'Booking updated'),
       cancelBooking: (id) => wrap(async () => after(isServer() ? await serverStore.cancelBooking(id) : store.cancelBooking(id)), 'Booking cancelled'),
+      createRoom: (i) => wrap(async () => after(isServer() ? await serverStore.createRoom(i) : store.createRoom(i)), 'Meeting room added successfully'),
+      updateRoom: (id, i) => wrap(async () => after(isServer() ? await serverStore.updateRoom(id, i) : store.updateRoom(id, i)), 'Meeting room updated'),
+      deleteRoom: (id) => wrap(async () => after(isServer() ? await serverStore.deleteRoom(id) : store.deleteRoom(id)), 'Meeting room removed'),
       createMinutes: (i) => wrap(async () => after(isServer() ? await serverStore.createMinutes(i) : store.createMinutes(i)), 'Minutes saved'),
       updateMinutes: (id, i) => wrap(async () => after(isServer() ? await serverStore.updateMinutes(id, i) : store.updateMinutes(id, i)), 'Minutes updated'),
       deleteMinutes: (id) => wrap(async () => after(isServer() ? await serverStore.deleteMinutes(id) : store.deleteMinutes(id)), 'Minutes deleted'),
@@ -406,7 +426,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
   }, [wrap, refreshServer, toast]);
 
-  return <DataContext.Provider value={{ db, mode, now, toasts, toast, dismissToast, actions }}>{children}</DataContext.Provider>;
+  return <DataContext.Provider value={{ db, mode, role, now, toasts, toast, dismissToast, actions }}>{children}</DataContext.Provider>;
 }
 
 export function useApp(): Ctx {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb, getPlatformDb, getTenantSlugFromRequest } from '@/lib/tenant-db';
+import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
 
 /**
@@ -36,7 +36,7 @@ import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
  *   DELETE /api/meetings/attachments/{id}          — delete stored file
  *   POST   /api/meetings/rooms                     — create room (admins)
  *   PATCH  /api/meetings/rooms/{id}                — update room (admins)
- *   DELETE /api/meetings/rooms/{id}                — deactivate room (admins)
+ *   DELETE /api/meetings/rooms/{id}                — delete room (admins; upcoming bookings block, past history retires)
  */
 
 type Ctx = { params: Promise<{ path?: string[] }> };
@@ -48,6 +48,36 @@ const CORS = {
 };
 
 const ADMIN_ROLES = ['super_admin', 'tenant_admin', 'admin', 'hr_admin', 'company_hr_admin'];
+
+/* Professional default image served from public/rooms/ — used whenever a
+ * room has no uploaded photo so a card never renders blank. */
+const DEFAULT_ROOM_IMAGE = '/rooms/default-room.png';
+
+/* Room image uploads are stored as base64 data URLs in the existing
+ * MeetingRoom.image column (the same storage scheme HRMS profile photos
+ * use). Accept JPG/JPEG/PNG/WEBP up to ~2 MB encoded payload. */
+const ROOM_IMAGE_DATAURL_RE = /^data:image\/(?:png|jpe?g|webp);base64,/i;
+const ROOM_IMAGE_MAX_CHARS = 2 * 1024 * 1024;
+
+function normalizeRoomImage(raw: unknown): { image: string | null; error: string | null } {
+  const s = raw == null ? '' : String(raw).trim();
+  if (!s) return { image: DEFAULT_ROOM_IMAGE, error: null }; // none → default
+  if (ROOM_IMAGE_DATAURL_RE.test(s)) {
+    if (s.length > ROOM_IMAGE_MAX_CHARS) {
+      return { image: null, error: 'Room image is too large — choose an image up to 2 MB (JPG, PNG or WEBP).' };
+    }
+    return { image: s, error: null };
+  }
+  if (/^data:/i.test(s)) return { image: null, error: 'Unsupported image format — use JPG, PNG or WEBP.' };
+  // Path-style reference to an existing bundled image (e.g. /rooms/room-a.jpg).
+  if (/^[-\w./]+\.(png|jpe?g|webp|svg)$/i.test(s)) return { image: s, error: null };
+  return { image: null, error: 'Room image must be an uploaded JPG, PNG or WEBP picture.' };
+}
+
+function sanitizeFacilities(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((f) => String(f).trim()).filter((f) => f.length > 0 && f.length < 80);
+}
 
 /* ------------------------------ helpers --------------------------------- */
 
@@ -143,9 +173,10 @@ function mapRoom(r: Record<string, unknown>) {
     name: r.name as string,
     capacity: Number(r.capacity ?? 8),
     facilities: parseJsonArray(r.facilities).map(String),
-    image: (r.image as string) || '/file.svg',
+    image: (r.image as string) || DEFAULT_ROOM_IMAGE,
     description: (r.description as string) || '',
     location: (r.location as string) || null,
+    isActive: r.isActive === undefined ? true : Boolean(r.isActive),
   };
 }
 
@@ -292,7 +323,7 @@ async function overlapConflicts(
 /* ------------------------------ the route -------------------------------- */
 
 async function dispatch(request: Request, method: string, path: string[]): Promise<Response> {
-  const db = await getDb(request as NextRequest);
+  let db = await getDb(request as NextRequest);
 
   /* ---- auth ---- */
   const token = getTokenFromHeaders(request);
@@ -302,21 +333,53 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   const role = String((decoded as Record<string, unknown>).role || 'employee');
   const email = String((decoded as Record<string, unknown>).email || '');
 
-  /* ---- resolve the caller's employee record + company scope ---- */
+  /* ---- resolve the caller's employee record + company scope ----
+   * Two-phase lookup (the same pattern /api/auth/login and /api/auth/me
+   * use): first the request-routed database, then — when the caller is not
+   * an employee of THAT database (e.g. a tenant admin browsing from a host
+   * that routes to the platform/test database) — the tenant database named
+   * by the session token. Without the second phase currentUserId stayed
+   * empty, every /meetings/schedule visit hung on "Loading…" forever and
+   * all writes went to the wrong database. */
+  const meSelect = {
+    id: true, companyId: true, firstName: true, lastName: true, status: true,
+    designation: { select: { title: true } },
+    department: { select: { name: true } },
+  } as const;
   let me: Record<string, unknown> | null = null;
   try {
     me = (await db.employee.findFirst({
       where: { userId },
-      select: { id: true, companyId: true, firstName: true, lastName: true },
+      select: meSelect as never,
     })) as Record<string, unknown> | null;
     if (!me && email) {
       me = (await db.employee.findFirst({
         where: { email },
-        select: { id: true, companyId: true, firstName: true, lastName: true },
+        select: meSelect as never,
       })) as Record<string, unknown> | null;
     }
   } catch {
     me = null;
+  }
+  if (!me) {
+    const jwtTenantId = String((decoded as Record<string, unknown>).tenantId || '');
+    if (jwtTenantId) {
+      try {
+        const tenantDb = await getDbForTenantById(jwtTenantId);
+        if (tenantDb) {
+          const meInTenant = (await tenantDb.employee.findFirst({
+            where: { userId },
+            select: meSelect as never,
+          })) as Record<string, unknown> | null;
+          if (meInTenant) {
+            me = meInTenant;
+            db = tenantDb; // scope the whole module to the caller's tenant DB
+          }
+        }
+      } catch {
+        /* tenant DB unreachable — keep the request-routed database */
+      }
+    }
   }
   const myEmployeeId = me ? String(me.id) : '';
   const myCompanyId = me ? ((me.companyId as string) || null) : null;
@@ -406,6 +469,28 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         };
       });
 
+      /* Guarantee: the signed-in caller is ALWAYS resolvable among the
+       * employees (Issue 1 — /meetings/schedule waits on this). The scoped
+       * query above can exclude them (inactive status, >500 rows, a
+       * company filter that differs from their own row), so re-add their
+       * own record from the resolved `me` row when missing. */
+      if (myEmployeeId && !employees.some((e) => e.id === myEmployeeId) && me) {
+        const meName = `${(me.firstName ?? '') as string} ${(me.lastName ?? '') as string}`.trim() || email || 'You';
+        employees.unshift({
+          id: myEmployeeId,
+          name: meName,
+          role: ((me.designation as Record<string, unknown> | null)?.title as string) || 'Employee',
+          department: ((me.department as Record<string, unknown> | null)?.name as string) || 'General',
+          initials: initialsOf(meName),
+          hue: hueOf(myEmployeeId),
+        });
+      }
+
+      /* allRooms — the full managed set (active + retired); `rooms` stays
+       * the bookable set. Room management screens need the retired rooms
+       * so historical bookings keep resolving to a real room card. */
+      const allRooms = (await db.meetingRoom.findMany({ orderBy: { name: 'asc' } })) as unknown as Record<string, unknown>[];
+
       return json({
         version: 1,
         mode: 'server',
@@ -414,6 +499,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         // uses to derive upcoming / ongoing / missed phases consistently.
         serverNow: await serverNowParts(request),
         rooms: rooms.map(mapRoom),
+        allRooms: allRooms.map(mapRoom),
         meetings: meetings.map(mapMeeting),
         bookings: bookings.map(mapBooking),
         minutesList: minutesList.map(mapMinutes),
@@ -887,19 +973,31 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
   if (root === 'rooms') {
     const isAdmin = ADMIN_ROLES.includes(role);
+
+    /* ---- create (Add Meeting Room) ---- */
     if (method === 'POST' && !id) {
       if (!isAdmin) return bad('Only administrators can add meeting rooms.', 403);
       const name = String(input.name ?? '').trim();
       if (!name) return bad('Room name is required.');
+      const capacity = Number(input.capacity);
+      if (!Number.isFinite(capacity) || capacity < 1) return bad('Room capacity must be at least 1.');
+      const img = normalizeRoomImage(input.image);
+      if (img.error) return bad(img.error);
+      const facilities = sanitizeFacilities(input.facilities);
       try {
+        // Room names are unique across the whole registry (a retired room
+        // keeps its name in history) so records stay unambiguous.
+        const dupe = await db.meetingRoom.findFirst({ where: { name }, select: { id: true } });
+        if (dupe) return bad('A meeting room with this name already exists.', 409);
         const created = await db.meetingRoom.create({
           data: {
             name,
-            capacity: Number(input.capacity ?? 8),
-            facilities: JSON.stringify(Array.isArray(input.facilities) ? input.facilities : []),
-            image: (input.image as string) || '/file.svg',
-            description: String(input.description ?? ''),
-            location: (input.location as string) || null,
+            capacity: Math.min(Math.round(capacity), 10000),
+            facilities: JSON.stringify(facilities),
+            image: img.image as string,
+            description: String(input.description ?? '').trim(),
+            location: (input.location as string)?.trim() || null,
+            isActive: input.isActive === false ? false : true,
             companyId,
           },
         });
@@ -909,30 +1007,80 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         return bad('Could not create the room.', 500);
       }
     }
+
+    /* ---- edit (prefill + update any field; image '' resets to default) ---- */
     if (method === 'PATCH' && id) {
       if (!isAdmin) return bad('Only administrators can edit meeting rooms.', 403);
       try {
-        const updated = await db.meetingRoom.update({
-          where: { id },
-          data: {
-            ...(input.name ? { name: String(input.name).trim() } : {}),
-            ...(input.capacity != null ? { capacity: Number(input.capacity) } : {}),
-            ...(input.facilities ? { facilities: JSON.stringify(input.facilities) } : {}),
-            ...(input.image ? { image: String(input.image) } : {}),
-            ...(input.description != null ? { description: String(input.description) } : {}),
-          },
-        });
+        const existing = await db.meetingRoom.findUnique({ where: { id } });
+        if (!existing) return bad('Meeting room not found.', 404);
+        const data: Record<string, unknown> = {};
+        if (input.name !== undefined) {
+          const name = String(input.name).trim();
+          if (!name) return bad('Room name is required.');
+          const dupe = await db.meetingRoom.findFirst({ where: { name, id: { not: id } }, select: { id: true } });
+          if (dupe) return bad('A meeting room with this name already exists.', 409);
+          data.name = name;
+        }
+        if (input.capacity != null) {
+          const capacity = Number(input.capacity);
+          if (!Number.isFinite(capacity) || capacity < 1) return bad('Room capacity must be at least 1.');
+          data.capacity = Math.min(Math.round(capacity), 10000);
+        }
+        if (input.facilities !== undefined) data.facilities = JSON.stringify(sanitizeFacilities(input.facilities));
+        if (input.image !== undefined) {
+          const img = normalizeRoomImage(input.image); // '' / null → default image
+          if (img.error) return bad(img.error);
+          data.image = img.image as string;
+        }
+        if (input.description !== undefined) data.description = String(input.description ?? '').trim();
+        if (input.location !== undefined) data.location = String(input.location ?? '').trim() || null;
+        if (input.isActive !== undefined) data.isActive = input.isActive === true;
+        if (Object.keys(data).length === 0) return bad('Nothing to update — send at least one field.');
+        const updated = await db.meetingRoom.update({ where: { id }, data });
         return json({ room: mapRoom(updated as unknown as Record<string, unknown>) });
       } catch (e) {
         console.error('[meetings] update room error:', e);
         return bad('Could not update the room.', 500);
       }
     }
+
+    /* ---- delete (upcoming activity blocks; past history retires) ---- */
     if (method === 'DELETE' && id) {
       if (!isAdmin) return bad('Only administrators can remove meeting rooms.', 403);
       try {
-        await db.meetingRoom.update({ where: { id }, data: { isActive: false } });
-        return json({ ok: true });
+        const room = await db.meetingRoom.findUnique({ where: { id } });
+        if (!room) return bad('Meeting room not found.', 404);
+
+        const todayStart = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+        // Both occupancy sources count as "upcoming": explicit future
+        // bookings and non-cancelled meetings that use the room.
+        const upcomingBookings = await db.roomBooking.count({ where: { roomId: id, date: { gte: todayStart } } });
+        const upcomingMeetings = await db.meeting.count({ where: { roomId: id, status: { not: 'cancelled' }, date: { gte: todayStart } } });
+        const upcoming = upcomingBookings + upcomingMeetings;
+        if (upcoming > 0) {
+          return bad(
+            `This room cannot be removed — it has ${upcoming} upcoming reservation${upcoming === 1 ? '' : 's'} or meeting${upcoming === 1 ? '' : 's'}. Cancel or reschedule them first.`,
+            409
+          );
+        }
+
+        // Any historical reference (past bookings / meetings that ever used
+        // the room) → soft retire: the room leaves the bookable set but stays
+        // in allRooms so existing records keep resolving to a real room.
+        const historyBookings = await db.roomBooking.count({ where: { roomId: id } });
+        const historyMeetings = await db.meeting.count({ where: { roomId: id } });
+        if (historyBookings + historyMeetings > 0) {
+          if (room.isActive) {
+            const retired = await db.meetingRoom.update({ where: { id }, data: { isActive: false } });
+            return json({ removed: 'retired', room: mapRoom(retired as unknown as Record<string, unknown>) });
+          }
+          return json({ removed: 'retired', room: mapRoom(room as unknown as Record<string, unknown>) });
+        }
+
+        // No upcoming, no history → safe hard delete.
+        await db.meetingRoom.delete({ where: { id } });
+        return json({ removed: 'deleted' });
       } catch (e) {
         console.error('[meetings] delete room error:', e);
         return bad('Could not remove the room.', 500);

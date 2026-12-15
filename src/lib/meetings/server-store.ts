@@ -12,6 +12,8 @@ import type {
   Database,
   Meeting,
   MeetingInput,
+  Room,
+  RoomInput,
   RoomBooking,
   BookingInput,
   Minutes,
@@ -85,6 +87,24 @@ export class ServerMeetingsStore {
   async createBooking(input: BookingInput): Promise<RoomBooking> {
     const { booking } = await send<{ booking: RoomBooking }>('bookings', 'POST', input);
     return booking;
+  }
+
+  /* ── Meeting room management (admins) — same validation on the server ── */
+  async createRoom(input: RoomInput): Promise<Room> {
+    const { room } = await send<{ room: Room }>('rooms', 'POST', input);
+    return room;
+  }
+
+  async updateRoom(id: string, input: Partial<RoomInput>): Promise<Room> {
+    const { room } = await send<{ room: Room }>(`rooms/${id}`, 'PATCH', input);
+    return room;
+  }
+
+  /** DELETE → { removed: 'deleted' | 'retired' } — the server blocks rooms
+   * with upcoming reservations (409) and retires rooms that have history. */
+  async deleteRoom(id: string): Promise<'deleted' | 'retired'> {
+    const { removed } = await send<{ removed: 'deleted' | 'retired' }>(`rooms/${id}`, 'DELETE');
+    return removed;
   }
 
   async updateBooking(id: string, input: BookingInput): Promise<RoomBooking> {

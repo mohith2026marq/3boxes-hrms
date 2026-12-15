@@ -6,13 +6,15 @@
  * ======================================================================= */
 import React, { useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { DoorOpen, Filter, CalendarDays, Clock, Users, Check, X, RotateCcw, LayoutGrid, List, Info, Pencil, Trash2, ChevronRight } from 'lucide-react';
+import { DoorOpen, Filter, CalendarDays, Clock, Users, Check, X, RotateCcw, LayoutGrid, List, Info, Pencil, Trash2, ChevronRight, Plus } from 'lucide-react';
 import { useApp } from '@/components/meetings/DataProvider';
-import type { Room } from '@/lib/meetings/types';
+import type { Room, RoomInput } from '@/lib/meetings/types';
 import PageBanner from '@/components/meetings/PageBanner';
+import { RoomFormModal, RoomDeleteModal } from '@/components/meetings/RoomManageModal';
 import { fmtDate, fmtRange, fmtTime, roomConflict, toMin, fromMin, todayYMD } from '@/lib/meetings/utils';
 
 const FEATURES = ['Projector', 'Video Conferencing', 'Whiteboard', 'Air Conditioning'];
+const ROOM_ADMIN_ROLES = ['super_admin', 'tenant_admin', 'admin', 'hr_admin', 'company_hr_admin'];
 const TIME_OPTIONS = (() => {
   const out: string[] = [];
   for (let h = 0; h < 24; h++) for (const m of [0, 30]) out.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
@@ -30,7 +32,7 @@ export default function BookMeetingRoomPage() {
 }
 
 function BookMeetingRoom() {
-  const { db, actions } = useApp();
+  const { db, actions, role, mode } = useApp();
   const params = useSearchParams();
   const router = useRouter();
   const preRoom = params.get('roomId');
@@ -41,6 +43,11 @@ function BookMeetingRoom() {
   const [fltCap, setFltCap] = useState('0');
   const [fltFeats, setFltFeats] = useState<string[]>([]);
   const [grid, setGrid] = useState(true);
+
+  /* Admin room management (Issue 2): Add / Edit / Delete dialogs. */
+  const canManageRooms = mode === 'local' || ROOM_ADMIN_ROLES.includes(role || '');
+  const [roomModal, setRoomModal] = useState<{ room: Room | null } | null>(null); // { room: null } → Add
+  const [deleteTarget, setDeleteTarget] = useState<Room | null>(null);
 
   const [selRoom, setSelRoom] = useState<string | null>(null);
   const [bkDate, setBkDate] = useState(todayYMD());
@@ -96,6 +103,21 @@ function BookMeetingRoom() {
       const ok = await actions.createBooking(input);
       if (ok) setSelRoom(null);
     }
+  };
+
+  const saveRoom = async (input: RoomInput): Promise<boolean> => {
+    if (!roomModal || !roomModal.room) {
+      const created = await actions.createRoom(input);
+      return !!created;
+    }
+    const updated = await actions.updateRoom(roomModal.room.id, input);
+    return !!updated;
+  };
+
+  const removeRoom = async (): Promise<boolean> => {
+    if (!deleteTarget) return false;
+    const removed = await actions.deleteRoom(deleteTarget.id);
+    return removed === 'deleted' || removed === 'retired';
   };
 
   if (!db) return <div className="content"><div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>Loading…</div></div>;
@@ -195,6 +217,11 @@ function BookMeetingRoom() {
             <h3>
               Available Meeting Rooms ({filteredRooms.length})
             </h3>
+            {canManageRooms && (
+              <button className="btn primary sm" style={{ marginLeft: 10 }} onClick={() => setRoomModal({ room: null })}>
+                <Plus size={12} /> Add Meeting Room
+              </button>
+            )}
             <span className="spacer" />
             <div className="seg violet">
               <button className={grid ? 'on' : ''} onClick={() => setGrid(true)}>
@@ -251,6 +278,16 @@ function BookMeetingRoom() {
                       ))}
                     </div>
                     <div style={{ background: '#f6f7f9', borderRadius: 9, padding: '7px 9px', fontSize: 10.5, color: 'var(--muted)', minHeight: 34, display: 'flex', alignItems: 'center' }}>{r.description}</div>
+                    {canManageRooms && (
+                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
+                        <button className="btn ghost sm" title={`Edit ${r.name}`} onClick={() => setRoomModal({ room: r })}>
+                          <Pencil size={11} /> Edit
+                        </button>
+                        <button className="btn danger sm" title={`Delete ${r.name}`} onClick={() => setDeleteTarget(r)}>
+                          <Trash2 size={11} /> Delete
+                        </button>
+                      </div>
+                    )}
                     <button
                       className={busy ? 'btn ghost' : 'btn primary'}
                       style={{ width: '100%', marginTop: 'auto', height: 38, paddingTop: 0, paddingBottom: 0 }}
@@ -461,6 +498,10 @@ function BookMeetingRoom() {
           </div>
         )}
       </div>
+
+      {/* Issue 2 — admin room management dialogs (add / edit / delete) */}
+      {roomModal && <RoomFormModal key={roomModal.room?.id ?? 'add'} room={roomModal.room} onClose={() => setRoomModal(null)} onSave={saveRoom} />}
+      {deleteTarget && <RoomDeleteModal room={deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={removeRoom} />}
     </div>
   );
 }

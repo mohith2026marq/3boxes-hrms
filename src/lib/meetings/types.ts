@@ -74,6 +74,20 @@ export interface Room {
   image: string;
   description: string;
   location?: string | null;
+  /** Present on server-mode snapshots; retired rooms carry false. */
+  isActive?: boolean;
+}
+
+/** Payload for creating / editing a meeting room (management UI). */
+export interface RoomInput {
+  name: string;
+  capacity: number;
+  facilities: string[];
+  /** data-URL of the uploaded picture; '' resets to the default image. */
+  image: string;
+  description: string;
+  location: string | null;
+  isActive?: boolean;
 }
 
 export interface RoomBooking {
@@ -119,6 +133,8 @@ export interface Database {
   currentUserId: ID;
   employees: Employee[];
   rooms: Room[];
+  /** Full managed room set (active + retired) — server mode. */
+  allRooms?: Room[];
   meetings: Meeting[];
   bookings: RoomBooking[];
   minutesList: Minutes[];

@@ -17,6 +17,7 @@ import {
 import { useApp } from './DataProvider';
 import { useAuthStore } from '@/store/authStore';
 import { useCompanyContextStore } from '@/store/companyContextStore';
+import { loggedInPhotoUrl } from '@/lib/profile-photo';
 import { getUpcomingByPhase } from '@/lib/meetings/status';
 import { fmtDate, fmtRange, todayYMD } from '@/lib/meetings/utils';
 
@@ -139,6 +140,10 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
     .join('')
     .slice(0, 2)
     .toUpperCase();
+  /* Issue 4 — the same photo source every other HRMS module uses
+   * (User.avatar / Employee.avatar from /api/auth/me via the auth store).
+   * Only when no photo exists does the initials fallback render. */
+  const photoUrl = loggedInPhotoUrl(user);
 
   return (
     <header className="topbar">
@@ -375,7 +380,12 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
         <div className="tb-user-wrap">
           <div className="tb-user" onClick={() => setShowUser((v) => !v)} title="Profile menu">
             <div className="avatar" style={{ background: 'linear-gradient(135deg,#0ea5e9,#22c55e)' }}>
-              {userInitials}
+              {photoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={photoUrl} alt={user?.name || 'Profile'} className="avatar-photo" />
+              ) : (
+                userInitials
+              )}
               <span className="dot" />
             </div>
             <div className="who">
@@ -387,6 +397,10 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
           {showUser && (
             <div className="drop-panel" style={{ right: 0, top: 44, minWidth: 250 }}>
               <div className="drop-head" style={{ paddingBottom: 8 }}>
+                {photoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={photoUrl} alt={user?.name || 'Profile'} className="avatar-photo" style={{ width: 34, height: 34, borderRadius: '50%', objectFit: 'cover', display: 'block', margin: '0 auto 6px' }} />
+                ) : null}
                 <b style={{ fontSize: 12, color: 'var(--ink)' }}>{user?.name || 'Signed in user'}</b>
                 <span className="sub" style={{ display: 'block', textTransform: 'none' }}>{user?.email || ''}</span>
               </div>

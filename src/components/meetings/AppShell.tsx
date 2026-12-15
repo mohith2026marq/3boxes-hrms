@@ -12,6 +12,7 @@ import React, { useEffect, useState } from 'react';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import { Toasts } from './ui';
+import { useAuthStore } from '@/store/authStore';
 
 const MOBILE_QUERY = '(max-width: 900px)';
 
@@ -19,6 +20,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [sbOpen, setSbOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+
+  /* Signed-in user for the header avatar (Issue 4) and the sidebar profile
+   * block + logout (Issue 3) — the SAME /api/auth/me-backed auth store every
+   * other HRMS module uses. The module previously never hydrated it, so the
+   * header fell back to a hardcoded "Tenant Admin" text with no photo. */
+  const authUser = useAuthStore((s) => s.user);
+  const fetchUser = useAuthStore((s) => s.fetchUser);
+  useEffect(() => {
+    if (!authUser) fetchUser().catch(() => {});
+  }, [authUser, fetchUser]);
 
   useEffect(() => {
     const mql = window.matchMedia(MOBILE_QUERY);
