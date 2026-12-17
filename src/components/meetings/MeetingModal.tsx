@@ -216,6 +216,23 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
               <div style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 12 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 800, marginBottom: 8 }}>Participants ({participants.length})</div>
                 <FacePile ids={live.participantIds} employees={db.employees} max={5} />
+                {/* Employee-Side Meetings: RSVP responses from the invitation
+                 * rows in /api/meetings/state — admins see who accepted,
+                 * declined or is still deciding. */}
+                {(() => {
+                  const invitations = ((db as unknown as { invitations?: { meetingId: string; employeeId: string; status: string }[] }).invitations || [])
+                    .filter((i) => i.meetingId === live.id);
+                  if (invitations.length === 0) return null;
+                  const count = (s: string) => invitations.filter((i) => i.status === s).length;
+                  return (
+                    <div style={{ marginTop: 8, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {count('accepted') > 0 && <span className="bdg green">{count('accepted')} accepted</span>}
+                      {count('tentative') > 0 && <span className="bdg amber">{count('tentative')} tentative</span>}
+                      {count('declined') > 0 && <span className="bdg red">{count('declined')} declined</span>}
+                      {count('invited') > 0 && <span className="bdg blue">{count('invited')} invited</span>}
+                    </div>
+                  );
+                })()}
                 {attendanceEditable && (
                   <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {participants.map((p) => {

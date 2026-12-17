@@ -3088,6 +3088,29 @@ async function main() {
     // ─── Employee.reportingManagerId self-FK (solid-line manager relation) ───
     // Index for fast reportee lookups
     `CREATE INDEX IF NOT EXISTS "Employee_reportingManagerId_idx" ON "Employee"("reportingManagerId")`,
+
+    // ─── Employee-Side Meetings module (additive, 2026-12) ────────────────
+    // RSVP storage for meeting invitations + assignee progress notes on
+    // action items. Mirrors prisma/schema.prisma models MeetingInvitation and
+    // MeetingActionItem.progressNotes. Everything guarded with IF NOT EXISTS /
+    // ADD COLUMN IF NOT EXISTS so re-runs are always safe. Tenant databases
+    // receive the same tables from scripts/tenant-schema-sync.js (it parses
+    // the Prisma schema directly).
+    `CREATE TABLE IF NOT EXISTS "MeetingInvitation" (
+      "id" TEXT NOT NULL,
+      "meetingId" TEXT NOT NULL,
+      "employeeId" TEXT NOT NULL,
+      "status" TEXT DEFAULT 'invited',
+      "respondedAt" TIMESTAMP(3),
+      "createdAt" TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(3),
+      CONSTRAINT "MeetingInvitation_pkey" PRIMARY KEY ("id")
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "MeetingInvitation_meetingId_employeeId_key" ON "MeetingInvitation"("meetingId", "employeeId")`,
+    `CREATE INDEX IF NOT EXISTS "MeetingInvitation_employeeId_idx" ON "MeetingInvitation"("employeeId")`,
+    `CREATE INDEX IF NOT EXISTS "MeetingInvitation_meetingId_idx" ON "MeetingInvitation"("meetingId")`,
+    `CREATE INDEX IF NOT EXISTS "MeetingInvitation_status_idx" ON "MeetingInvitation"("status")`,
+    `ALTER TABLE "MeetingActionItem" ADD COLUMN IF NOT EXISTS "progressNotes" TEXT`,
   ];
 
   let applied = 0;

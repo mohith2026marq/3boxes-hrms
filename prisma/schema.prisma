@@ -8805,6 +8805,7 @@ model MeetingActionItem {
   priority     String    @default("medium")  // high | medium | low
   status       String    @default("pending") // pending | in-progress | completed
   description  String    @default("")
+  progressNotes String?  // JSON array of { note, at, byId } - progress updates from the assignee (Employee-Side Meetings module)
   companyId    String?
 
   createdAt    DateTime  @default(now())
@@ -8832,6 +8833,29 @@ model MeetingAttachment {
 
   @@index([meetingId])
   @@index([minutesId])
+}
+
+
+// Employee-Side Meetings: invitations & RSVP responses.
+// One row per (meeting, invited employee). Seeded automatically when a
+// meeting is created (or when an invited employee first opens their
+// Meetings Dashboard); the employee updates ONLY their own row through
+// /api/meetings/my/invitations. Additive-only migration (safe SQL in
+// scripts/schema-sync.js: CREATE TABLE IF NOT EXISTS …).
+model MeetingInvitation {
+  id           String    @id @default(cuid())
+  meetingId    String
+  employeeId   String
+  status       String    @default("invited") // invited | accepted | declined | tentative
+  respondedAt  DateTime?
+
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([meetingId, employeeId])
+  @@index([employeeId])
+  @@index([meetingId])
+  @@index([status])
 }
 
 // ─── Todo Tasks ────────────────────────────────────────────

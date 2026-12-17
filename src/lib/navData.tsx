@@ -920,6 +920,17 @@ export const navSections: NavSection[] = [
       { label: 'Calls', href: '/collaboration/calls', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
       { label: 'Meetings', href: '/meetings', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
       { label: 'Calendar', href: '/calendar', icon: <FiCalendar className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
+
+      // ── My Meetings (Employee-Side Meetings — participant-scoped view) ──
+      // Read-only view of the meetings the signed-in employee is invited to:
+      // respond to invitations, browse rooms/minutes, track own action items.
+      // Scheduling stays with admins in the full Meetings module above.
+      { label: 'My Meetings', href: '#my-meetings-divider', icon: <FiVideo className="w-3.5 h-3.5" />, isDivider: true },
+      { label: 'Meetings Dashboard', href: '/my-meetings', icon: <FiGrid className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
+      { label: 'All Meetings', href: '/my-meetings/all', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration' },
+      { label: 'Meeting Rooms', href: '/my-meetings/rooms', icon: <FiMapPin className="w-4 h-4" />, moduleKey: 'collaboration' },
+      { label: 'Meeting Minutes', href: '/my-meetings/minutes', icon: <FiFileText className="w-4 h-4" />, moduleKey: 'collaboration' },
+      { label: 'Action Items', href: '/my-meetings/actions', icon: <FiList className="w-4 h-4" />, moduleKey: 'collaboration' },
       { label: 'Email', href: '/email', icon: <FiMail className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
 
       // ── Productivity ──

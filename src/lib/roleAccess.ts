@@ -593,6 +593,9 @@ export function isSelfServicePathAllowed(pathname: string, search = ''): boolean
     '/project-management',
     '/collaboration',
     '/calendar',
+    // Employee-Side Meetings module (participant-scoped, read-only data):
+    // dashboard, all meetings, rooms, minutes, own action items.
+    '/my-meetings',
     '/email',
     '/todo',
     '/notes',

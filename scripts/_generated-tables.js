@@ -3605,6 +3605,7 @@ module.exports = [
   "priority" TEXT NOT NULL DEFAULT 'medium',
   "status" TEXT NOT NULL DEFAULT 'pending',
   "description" TEXT NOT NULL DEFAULT '',
+  "progressNotes" TEXT,
   "companyId" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,

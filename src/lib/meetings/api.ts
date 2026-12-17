@@ -49,6 +49,29 @@ const CORS = {
 
 const ADMIN_ROLES = ['super_admin', 'tenant_admin', 'admin', 'hr_admin', 'company_hr_admin'];
 
+/* Roles allowed to WRITE meetings-module records (create/update/delete
+ * meetings, rooms, minutes, bookings, attachments, other people's action
+ * items). Employee self-service roles are read-only by design: their only
+ * writes are their OWN invitation responses and their OWN action-item
+ * status/progress notes, enforced per-record under the /my subtree below. */
+const WRITE_ROLES = [...ADMIN_ROLES, 'manager'];
+
+/* Valid RSVP answers for a meeting invitation. */
+const INVITATION_STATUSES = ['invited', 'accepted', 'declined', 'tentative'];
+
+/** Map a MeetingInvitation row to the API shape (Employee-Side Meetings). */
+function mapInvitation(r: Record<string, unknown>) {
+  return {
+    id: r.id as string,
+    meetingId: r.meetingId as string,
+    employeeId: r.employeeId as string,
+    status: r.status as string,
+    respondedAt: r.respondedAt ? new Date(r.respondedAt as Date).toISOString() : null,
+    createdAt: r.createdAt ? new Date(r.createdAt as Date).toISOString() : nowIso(),
+    updatedAt: r.updatedAt ? new Date(r.updatedAt as Date).toISOString() : nowIso(),
+  };
+}
+
 /* Professional default image served from public/rooms/ — used whenever a
  * room has no uploaded photo so a card never renders blank. */
 const DEFAULT_ROOM_IMAGE = '/rooms/default-room.png';
@@ -243,6 +266,7 @@ function mapActionItem(a: Record<string, unknown>) {
     priority: a.priority as string,
     status: a.status as string,
     description: (a.description as string) || '',
+    progressNotes: parseJsonArray(a.progressNotes),
     createdAt: a.createdAt ? new Date(a.createdAt as Date).toISOString() : nowIso(),
     updatedAt: a.updatedAt ? new Date(a.updatedAt as Date).toISOString() : nowIso(),
   };
@@ -384,6 +408,11 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   const myEmployeeId = me ? String(me.id) : '';
   const myCompanyId = me ? ((me.companyId as string) || null) : null;
 
+  /* Server-enforced RBAC (Employee-Side Meetings): employee self-service
+   * roles get a read-only view of shared records; admin/manager roles keep
+   * the full module. Enforced here at the API layer, never only in the UI. */
+  const canWriteMeetings = WRITE_ROLES.includes(role);
+
   const url = new URL(request.url);
   const queryCompanyId = url.searchParams.get('companyId');
 
@@ -491,6 +520,39 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
        * so historical bookings keep resolving to a real room card. */
       const allRooms = (await db.meetingRoom.findMany({ orderBy: { name: 'asc' } })) as unknown as Record<string, unknown>[];
 
+      /* Invitation responses for the snapshot's meetings (Employee-Side
+       * Meetings). Real rows are returned as stored; participants without
+       * a row yet are synthesized as 'invited' so admin screens always see
+       * the effective RSVP state without any write-on-read. */
+      const stateMeetingIds = meetings.map((m) => String(m.id));
+      const invitationRows = stateMeetingIds.length
+        ? ((await db.meetingInvitation.findMany({ where: { meetingId: { in: stateMeetingIds } } })) as unknown as Record<string, unknown>[])
+        : [];
+      const invIndex = new Map(invitationRows.map((r) => [`${r.meetingId}|${r.employeeId}`, r]));
+      const invitations: Record<string, unknown>[] = [];
+      for (const m of meetings) {
+        /* Invitations exist for the SELECTED PARTICIPANTS only — the
+         * organizer schedules the meeting and does not RSVP to themself. */
+        const pids = parseJsonArray(m.participants).map(String);
+        for (const pid of Array.from(new Set(pids))) {
+          if (!pid) continue;
+          const row = invIndex.get(`${m.id}|${pid}`);
+          invitations.push(
+            row
+              ? mapInvitation(row)
+              : {
+                  id: `virtual:${m.id}:${pid}`,
+                  meetingId: String(m.id),
+                  employeeId: pid,
+                  status: 'invited',
+                  respondedAt: null,
+                  createdAt: m.createdAt ? new Date(m.createdAt as Date).toISOString() : nowIso(),
+                  updatedAt: m.updatedAt ? new Date(m.updatedAt as Date).toISOString() : nowIso(),
+                }
+          );
+        }
+      }
+
       return json({
         version: 1,
         mode: 'server',
@@ -504,6 +566,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         bookings: bookings.map(mapBooking),
         minutesList: minutesList.map(mapMinutes),
         actionItems: actionItems.map(mapActionItem),
+        invitations,
         employees,
       });
     } catch (e) {
@@ -517,6 +580,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   if (root === 'meetings') {
     /* ---- create ---- */
     if (method === 'POST' && !id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can schedule meetings.', 403);
       const err = validateMeetingInput(input);
       if (err) return bad(err);
       const dateStr = String(input.date).slice(0, 10);
@@ -557,6 +621,18 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
             companyId,
           },
         });
+        /* Auto-generate the invitation rows for every selected participant
+         * (shown to them on the Employee-Side Meetings dashboard). */
+        try {
+          const createdPids = Array.from(new Set(parseJsonArray(created.participants).map(String)));
+          if (createdPids.length > 0) {
+            await db.meetingInvitation.createMany({
+              data: createdPids.map((employeeId) => ({ meetingId: created.id, employeeId, status: 'invited' })),
+              skipDuplicates: true,
+            });
+          }
+        } catch { /* best-effort — never block the create */ }
+
         return json({ meeting: mapMeeting(created as unknown as Record<string, unknown>) }, 201);
       } catch (e) {
         console.error('[meetings] create meeting error:', e);
@@ -566,6 +642,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- update ---- */
     if (method === 'PATCH' && id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can edit meetings.', 403);
       const err = validateMeetingInput(input);
       if (err) return bad(err);
       const dateStr = String(input.date).slice(0, 10);
@@ -612,6 +689,18 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
             attachments: JSON.stringify(Array.isArray(input.attachments) ? input.attachments : []),
           },
         });
+        /* Participants added by this edit receive their invitation rows
+         * (idempotent — existing responses are never overwritten). */
+        try {
+          const updatedPids = Array.from(new Set(parseJsonArray(updated.participants).map(String)));
+          if (updatedPids.length > 0) {
+            await db.meetingInvitation.createMany({
+              data: updatedPids.map((employeeId) => ({ meetingId: id, employeeId, status: 'invited' })),
+              skipDuplicates: true,
+            });
+          }
+        } catch { /* best-effort */ }
+
         return json({ meeting: mapMeeting(updated as unknown as Record<string, unknown>) });
       } catch (e) {
         console.error('[meetings] update meeting error:', e);
@@ -621,11 +710,13 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- delete ---- */
     if (method === 'DELETE' && id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can delete meetings.', 403);
       try {
         const existing = await db.meeting.findUnique({ where: { id } });
         if (!existing) return bad('Meeting not found.', 404);
         await db.$transaction(async (tx) => {
           await tx.meetingMinutes.deleteMany({ where: { meetingId: id } });
+          await tx.meetingInvitation.deleteMany({ where: { meetingId: id } });
           await tx.meetingActionItem.updateMany({ where: { meetingId: id }, data: { meetingId: null } });
           await tx.roomBooking.updateMany({ where: { meetingId: id }, data: { meetingId: null } });
           await tx.meeting.delete({ where: { id } });
@@ -639,6 +730,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- set status ---- */
     if (method === 'POST' && id && rest[1] === 'status') {
+      if (!canWriteMeetings) return bad('Only administrators and managers can change a meeting status.', 403);
       const status = String(input.status ?? '');
       if (!['scheduled', 'completed', 'cancelled'].includes(status)) return bad('Invalid status.');
       try {
@@ -664,6 +756,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- set attendance ---- */
     if (method === 'POST' && id && rest[1] === 'attendance') {
+      if (!canWriteMeetings) return bad('Only administrators and managers can mark attendance.', 403);
       const employeeId = String(input.employeeId ?? '');
       const mark = String(input.mark ?? '');
       if (!employeeId) return bad('employeeId is required.');
@@ -690,6 +783,9 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   /* ════════════════════════ BOOKINGS ═══════════════════════════════════ */
 
   if (root === 'bookings') {
+    /* Employees browse rooms and availability read-only; reservations are
+     * made by admins/managers from the Meetings module. */
+    if (!canWriteMeetings) return bad('Only administrators and managers can manage room bookings.', 403);
     if (method === 'POST' && !id) {
       const err = validateBookingInput(input);
       if (err) return bad(err);
@@ -764,6 +860,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   /* ════════════════════════ MINUTES ════════════════════════════════════ */
 
   if (root === 'minutes') {
+    if (!canWriteMeetings) return bad('Only administrators and managers can manage meeting minutes.', 403);
     const mapInput = (i: Record<string, unknown>) => ({
       meetingId: String(i.meetingId ?? ''),
       summary: String(i.summary ?? '').trim(),
@@ -830,6 +927,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
     });
 
     if (method === 'POST' && !id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can create action items.', 403);
       const data = mapInput(input);
       if (!data.title) return bad('Action item title is required.');
       if (!String(input.dueDate ?? '')) return bad('Due date is required.');
@@ -847,6 +945,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
     }
 
     if (method === 'PATCH' && id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can edit action items.', 403);
       const data = mapInput(input);
       if (!data.title) return bad('Action item title is required.');
       try {
@@ -864,8 +963,13 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       const status = String(input.status ?? '');
       if (!['pending', 'in-progress', 'completed'].includes(status)) return bad('Invalid status.');
       try {
+        const existing = await db.meetingActionItem.findUnique({ where: { id } });
+        if (!existing) return bad('Action item not found.', 404);
+        /* Assignees may update the status of THEIR OWN items (Employee-Side
+         * Meetings); anyone else needs admin/manager write access. */
+        const isOwnItem = Boolean(myEmployeeId) && existing.assignedToId === myEmployeeId;
+        if (!canWriteMeetings && !isOwnItem) return bad('You can only update action items assigned to you.', 403);
         const updated = await db.meetingActionItem.update({ where: { id }, data: { status } });
-        if (!updated) return bad('Action item not found.', 404);
         return json({ actionItem: mapActionItem(updated as unknown as Record<string, unknown>) });
       } catch (e) {
         console.error('[meetings] action status error:', e);
@@ -874,6 +978,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
     }
 
     if (method === 'DELETE' && id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can delete action items.', 403);
       try {
         await db.meetingActionItem.delete({ where: { id } });
         return json({ ok: true });
@@ -889,6 +994,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   if (root === 'attachments') {
     /* ---- upload (multipart form: file, meetingId?, minutesId?) ---- */
     if (method === 'POST' && !id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can upload meeting attachments.', 403);
       try {
         const form = await (request as NextRequest).formData();
         const file = form.get('file');
@@ -941,6 +1047,24 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       try {
         const rec = await db.meetingAttachment.findUnique({ where: { id } });
         if (!rec) return bad('Attachment not found.', 404);
+        /* Employees may only download attachments of meetings they are a
+         * participant of (or the organizer) — admins/managers bypass. */
+        if (!canWriteMeetings) {
+          let authorized = false;
+          const involvedIn = async (meetingId: string | null): Promise<boolean> => {
+            if (!meetingId) return false;
+            const m = await db.meeting.findUnique({ where: { id: meetingId } });
+            if (!m) return false;
+            const pids = parseJsonArray(m.participants).map(String);
+            return pids.includes(myEmployeeId) || String(m.organizerId || '') === myEmployeeId;
+          };
+          authorized = await involvedIn(rec.meetingId as string | null);
+          if (!authorized && rec.minutesId) {
+            const mins = await db.meetingMinutes.findUnique({ where: { id: rec.minutesId } });
+            if (mins) authorized = await involvedIn(mins.meetingId as string);
+          }
+          if (!authorized) return bad('You are not authorized to download this attachment.', 403);
+        }
         const [, b64] = rec.dataUrl.split(',');
         const buf = Buffer.from(b64, 'base64');
         return new Response(new Uint8Array(buf), {
@@ -959,6 +1083,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- delete ---- */
     if (method === 'DELETE' && id) {
+      if (!canWriteMeetings) return bad('Only administrators and managers can delete attachments.', 403);
       try {
         await db.meetingAttachment.delete({ where: { id } });
         return json({ ok: true });
@@ -1084,6 +1209,219 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       } catch (e) {
         console.error('[meetings] delete room error:', e);
         return bad('Could not remove the room.', 500);
+      }
+    }
+  }
+
+
+  /* ══════════════ EMPLOYEE-SIDE MEETINGS (/api/meetings/my/*) ══════════
+   * The signed-in employee's own, participant-scoped view of the module:
+   * dashboard snapshot, invitation responses, and their own action items.
+   * Every query below is filtered by the caller's employee id — a non-
+   * participant can never read or touch another employee's records, even
+   * by forging API calls (server-enforced RBAC, not UI hiding).
+   *
+   *   GET  /api/meetings/my/state                      — my scoped snapshot
+   *   POST /api/meetings/my/invitations                — respond (RSVP)
+   *   POST /api/meetings/my/action-items/{id}/status   — own item status
+   *   POST /api/meetings/my/action-items/{id}/note     — own progress note
+   */
+  if (root === 'my') {
+    const itemId = rest[1];
+
+    /* ---- GET my/state ---- */
+    if (method === 'GET' && rest[0] === 'state') {
+      try {
+        if (!myEmployeeId) {
+          return json({
+            version: 1,
+            mode: 'server',
+            currentUserId: '',
+            role,
+            serverNow: await serverNowParts(request),
+            rooms: [],
+            allRooms: [],
+            meetings: [],
+            bookings: [],
+            minutesList: [],
+            actionItems: [],
+            invitations: [],
+            employees: [],
+          });
+        }
+        const meetingsRaw = (await db.meeting.findMany({
+          where: companyId ? { companyId } : {},
+          orderBy: [{ date: 'desc' }, { startTime: 'asc' }],
+        })) as unknown as Record<string, unknown>[];
+        const mine = meetingsRaw.filter((m) => {
+          const pids = parseJsonArray(m.participants).map(String);
+          return pids.includes(myEmployeeId) || String(m.organizerId || '') === myEmployeeId;
+        });
+        const myMeetingIds = mine.map((m) => String(m.id));
+
+        /* Seed invitation rows for my meetings (lazily, idempotently) so
+         * meetings created before this feature deployed still produce
+         * invitations for their participants. */
+        try {
+          const seeds: { meetingId: string; employeeId: string; status: string }[] = [];
+          for (const m of mine) {
+            for (const pid of parseJsonArray(m.participants).map(String)) {
+              seeds.push({ meetingId: String(m.id), employeeId: pid, status: 'invited' });
+            }
+          }
+          if (seeds.length > 0) {
+            await db.meetingInvitation.createMany({ data: seeds, skipDuplicates: true });
+          }
+        } catch { /* best-effort */ }
+
+        const invitationRows = myMeetingIds.length
+          ? ((await db.meetingInvitation.findMany({ where: { meetingId: { in: myMeetingIds } } })) as unknown as Record<string, unknown>[])
+          : [];
+        const mineMeetings = mine.map(mapMeeting);
+        const meetingById = new Map(mineMeetings.map((m) => [m.id as string, m]));
+        const stillInvolved = (r: Record<string, unknown>): boolean => {
+          const m = meetingById.get(String(r.meetingId));
+          if (!m) return false;
+          return m.participantIds.includes(myEmployeeId) || m.organizerId === myEmployeeId;
+        };
+        const myInvitations = invitationRows
+          .filter((r) => String(r.employeeId) === myEmployeeId && stillInvolved(r))
+          .map(mapInvitation);
+
+        const minutesRaw = myMeetingIds.length
+          ? ((await db.meetingMinutes.findMany({
+              where: { meetingId: { in: myMeetingIds } },
+              orderBy: { createdAt: 'desc' },
+            })) as unknown as Record<string, unknown>[])
+          : [];
+        const actionItemsRaw = (await db.meetingActionItem.findMany({
+          where: { assignedToId: myEmployeeId, ...(companyId ? { companyId } : {}) },
+          orderBy: [{ dueDate: 'asc' }],
+        })) as unknown as Record<string, unknown>[];
+
+        const rooms = (await db.meetingRoom.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } })) as unknown as Record<string, unknown>[];
+        const allRooms = (await db.meetingRoom.findMany({ orderBy: { name: 'asc' } })) as unknown as Record<string, unknown>[];
+        const bookingsRaw = (await db.roomBooking.findMany({
+          where: companyId ? { companyId } : {},
+          orderBy: [{ date: 'desc' }, { startTime: 'asc' }],
+        })) as unknown as Record<string, unknown>[];
+
+        /* Colleagues involved in my meetings — labels/face piles only. */
+        const involvedIds = new Set<string>();
+        for (const m of mineMeetings) {
+          if (m.organizerId) involvedIds.add(m.organizerId as string);
+          for (const pid of m.participantIds) involvedIds.add(pid);
+        }
+        for (const a of actionItemsRaw) {
+          if (a.assignedToId) involvedIds.add(String(a.assignedToId));
+        }
+        const involvedRaw = involvedIds.size
+          ? ((await db.employee.findMany({
+              where: { id: { in: Array.from(involvedIds) } },
+              select: {
+                id: true, firstName: true, lastName: true,
+                designation: { select: { title: true } },
+                department: { select: { name: true } },
+              },
+            })) as unknown as Record<string, unknown>[])
+          : [];
+        if (me && !involvedRaw.some((e) => String(e.id) === myEmployeeId)) involvedRaw.unshift(me);
+        const employees = involvedRaw.map((e) => {
+          const name = `${(e.firstName ?? '') as string} ${(e.lastName ?? '') as string}`.trim() || 'Team Member';
+          return {
+            id: String(e.id),
+            name,
+            role: ((e.designation as Record<string, unknown> | null)?.title as string) || 'Employee',
+            department: ((e.department as Record<string, unknown> | null)?.name as string) || 'General',
+            initials: initialsOf(name),
+            hue: hueOf(String(e.id)),
+          };
+        });
+
+        return json({
+          version: 1,
+          mode: 'server',
+          currentUserId: myEmployeeId,
+          role,
+          serverNow: await serverNowParts(request),
+          rooms: rooms.map(mapRoom),
+          allRooms: allRooms.map(mapRoom),
+          meetings: mineMeetings,
+          bookings: bookingsRaw.map(mapBooking),
+          minutesList: minutesRaw.map(mapMinutes),
+          actionItems: actionItemsRaw.map(mapActionItem),
+          invitations: myInvitations,
+          employees,
+        });
+      } catch (e) {
+        console.error('[meetings] GET my/state error:', e);
+        return bad('Could not load your meetings.', 500);
+      }
+    }
+
+    /* ---- POST my/invitations: respond to MY OWN invitation ---- */
+    if (method === 'POST' && rest[0] === 'invitations') {
+      const meetingId = String(input.meetingId ?? '');
+      const status = String(input.status ?? '');
+      if (!meetingId) return bad('meetingId is required.');
+      if (!INVITATION_STATUSES.includes(status)) return bad('Invitation status must be invited, accepted, declined or tentative.');
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const meeting = await db.meeting.findUnique({ where: { id: meetingId } });
+        if (!meeting) return bad('Meeting not found.', 404);
+        const pids = parseJsonArray(meeting.participants).map(String);
+        const invited = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
+        if (!invited) return bad('You are not a participant of this meeting.', 403);
+        const respondedAt = status === 'invited' ? null : new Date();
+        const row = await db.meetingInvitation.upsert({
+          where: { meetingId_employeeId: { meetingId, employeeId: myEmployeeId } },
+          create: { meetingId, employeeId: myEmployeeId, status, respondedAt },
+          update: { status, respondedAt },
+        });
+        return json({ invitation: mapInvitation(row as unknown as Record<string, unknown>) });
+      } catch (e) {
+        console.error('[meetings] respond invitation error:', e);
+        return bad('Could not save your response.', 500);
+      }
+    }
+
+    /* ---- POST my/action-items/{id}/status: update MY OWN item ---- */
+    if (method === 'POST' && rest[0] === 'action-items' && rest[2] === 'status') {
+      const status = String(input.status ?? '');
+      if (!['pending', 'in-progress', 'completed'].includes(status)) return bad('Invalid status.');
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const existing = await db.meetingActionItem.findUnique({ where: { id: itemId } });
+        if (!existing) return bad('Action item not found.', 404);
+        if (existing.assignedToId !== myEmployeeId) return bad('You can only update action items assigned to you.', 403);
+        const updated = await db.meetingActionItem.update({ where: { id: itemId }, data: { status } });
+        return json({ actionItem: mapActionItem(updated as unknown as Record<string, unknown>) });
+      } catch (e) {
+        console.error('[meetings] my action status error:', e);
+        return bad('Could not update the status.', 500);
+      }
+    }
+
+    /* ---- POST my/action-items/{id}/note: append a progress note ---- */
+    if (method === 'POST' && rest[0] === 'action-items' && rest[2] === 'note') {
+      const note = String(input.note ?? '').trim();
+      if (!note) return bad('A progress note text is required.');
+      if (note.length > 1000) return bad('Progress notes are limited to 1000 characters.');
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const existing = await db.meetingActionItem.findUnique({ where: { id: itemId } });
+        if (!existing) return bad('Action item not found.', 404);
+        if (existing.assignedToId !== myEmployeeId) return bad('You can only update action items assigned to you.', 403);
+        const notes = parseJsonArray(existing.progressNotes) as Record<string, unknown>[];
+        notes.push({ note, at: nowIso(), byId: myEmployeeId });
+        const updated = await db.meetingActionItem.update({
+          where: { id: itemId },
+          data: { progressNotes: JSON.stringify(notes) },
+        });
+        return json({ actionItem: mapActionItem(updated as unknown as Record<string, unknown>) });
+      } catch (e) {
+        console.error('[meetings] my action note error:', e);
+        return bad('Could not save the progress note.', 500);
       }
     }
   }

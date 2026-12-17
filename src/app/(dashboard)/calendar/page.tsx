@@ -15,8 +15,7 @@ import {
   FiGift,
   FiBookOpen,
   FiStar,
-  FiTrash2,
-} from 'react-icons/fi';
+  FiTrash2, FiVideo } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/store/authStore';
 import { useCompanyContextStore } from '@/store/companyContextStore';
@@ -43,6 +42,8 @@ interface ApiCalendarEvent {
   recurrence?: string;
   isPublic: boolean;
   isActive: boolean;
+  source?: string;   // 'meeting' → derived read-only event from the Meetings module
+  meetingId?: string;
   creator: { id: string; firstName: string; lastName: string; avatar?: string };
   createdAt: string;
   updatedAt: string;
@@ -62,6 +63,7 @@ interface CalendarEvent {
   isAllDay?: boolean;
   startDateTime?: string;
   endDateTime?: string;
+  source?: string;
 }
 
 /* ─────────── Event Colors ─────────── */
@@ -125,6 +127,7 @@ function mapApiEventToUi(api: ApiCalendarEvent): CalendarEvent {
     isAllDay: api.isAllDay,
     startDateTime: api.startDateTime,
     endDateTime: api.endDateTime,
+    source: api.source,
   };
 }
 
@@ -202,6 +205,10 @@ export default function CalendarPage() {
 
   /* Delete handler */
   const handleDelete = useCallback(async (eventId: string) => {
+    if (eventId.startsWith('meeting-')) {
+      toast('Meeting events are synced from the Meetings module and cannot be edited here', 'info');
+      return;
+    }
     try {
       setDeletingId(eventId);
       const res = await fetch(`/api/calendar?id=${eventId}`, {
@@ -720,14 +727,20 @@ export default function CalendarPage() {
                               <span className={`w-1.5 h-1.5 rounded-full ${colors.dot}`} />
                               {ev.type.charAt(0).toUpperCase() + ev.type.slice(1)}
                             </span>
-                            <button
-                              onClick={(e) => { e.stopPropagation(); handleDelete(ev.id); }}
-                              disabled={deletingId === ev.id}
-                              className="p-1 rounded hover:bg-red-50 text-thb-text-muted hover:text-red-500 transition-colors disabled:opacity-50"
-                              title="Delete event"
-                            >
-                              <FiTrash2 className="w-3 h-3" />
-                            </button>
+                            {ev.source === 'meeting' ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-thb-text-muted" title="Synced from the Meetings module">
+                                <FiVideo className="w-3 h-3" /> Read-only
+                              </span>
+                            ) : (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); handleDelete(ev.id); }}
+                                disabled={deletingId === ev.id}
+                                className="p-1 rounded hover:bg-red-50 text-thb-text-muted hover:text-red-500 transition-colors disabled:opacity-50"
+                                title="Delete event"
+                              >
+                                <FiTrash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
