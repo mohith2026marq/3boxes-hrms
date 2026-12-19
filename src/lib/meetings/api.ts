@@ -65,6 +65,13 @@ function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
 class NotFound404 extends Error {}
 class Conflict409 extends Error {}
 
+/* TEMPORARY DIAGNOSTIC (to be removed): surfaces the underlying DB error
+ * class in authenticated 500 responses so live drift issues are diagnosable. */
+function diagOf(e: unknown): string | undefined {
+  const msg = e instanceof Error ? e.message : String(e);
+  return process.env.NODE_ENV === 'production' ? msg.slice(0, 200) : undefined;
+}
+
 
 /**
  * Meetings Module API — shared dispatch implementation.
@@ -179,8 +186,8 @@ function json(data: unknown, status = 200) {
   return NextResponse.json(data as Record<string, unknown>, { status, headers: CORS });
 }
 
-function bad(message: string, status = 400) {
-  return json({ error: message }, status);
+function bad(message: string, status = 400, diag?: string) {
+  return json(diag ? { error: message, diag } : { error: message }, status);
 }
 
 /** 'YYYY-MM-DD' -> Date at UTC midnight. */
@@ -679,7 +686,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       });
     } catch (e) {
       console.error('[meetings] GET state error:', e);
-      return bad('Could not load meetings data.', 500);
+      return bad('Could not load meetings data.', 500, diagOf(e));
     }
   }
 
@@ -1502,7 +1509,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         });
       } catch (e) {
         console.error('[meetings] GET my/state error:', e);
-        return bad('Could not load your meetings.', 500);
+        return bad('Could not load your meetings.', 500, diagOf(e));
       }
     }
 
@@ -1592,7 +1599,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         return json({ minutes: mapMinutes(created as unknown as Record<string, unknown>) }, 201);
       } catch (e) {
         console.error('[meetings] my create minutes error:', e);
-        return bad('Could not save your minutes.', 500);
+        return bad('Could not save your minutes.', 500, diagOf(e));
       }
     }
 
