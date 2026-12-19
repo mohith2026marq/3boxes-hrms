@@ -1,6 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
+import { withSchemaSync } from '@/lib/schema-sync';
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * Employee-Side Meeting Minutes · schema drift self-heal
+ * -------------------------------------------------------------------------
+ * The Employee-Side Meeting Minutes columns (employeeId / employeeName /
+ * actionItems + the dropped one-per-meeting unique) are applied at BUILD time
+ * by scripts/schema-sync.js + tenant-schema-sync.js. On tenant databases that
+ * the build-time sync could not reach (per-tenant schemas behind pooler URLs),
+ * the first minutes query fails with Prisma's "column does not exist". These
+ * idempotent DDL statements heal the drift ON THE SAME database client the
+ * failing query used (per-tenant correct), then the query is retried once —
+ * the withSchemaSync belt-and-suspenders pattern used across the HRMS APIs.
+ * ────────────────────────────────────────────────────────────────────────── */
+const MINUTES_HEAL_STATEMENTS: string[] = [
+  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeId" TEXT`,
+  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeName" TEXT`,
+  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "actionItems" TEXT`,
+  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_employeeId_idx" ON "MeetingMinutes"("employeeId")`,
+  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_idx" ON "MeetingMinutes"("meetingId")`,
+  `DROP INDEX IF EXISTS "MeetingMinutes_meetingId_key"`,
+];
+
+/** Wrap a MeetingMinutes query with drift self-heal (see above). */
+function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
+  return withSchemaSync(fn, {
+    db: db as { $executeRawUnsafe: (query: string) => Promise<unknown> },
+    healStatements: MINUTES_HEAL_STATEMENTS,
+  });
+}
+
+/* Typed control-flow markers so a wrapped minutes query can surface its own
+ * HTTP status (404/409) instead of the generic 500 the heal wrapper would
+ * otherwise re-throw. */
+class NotFound404 extends Error {}
+class Conflict409 extends Error {}
+
 
 /**
  * Meetings Module API — shared dispatch implementation.
@@ -504,10 +541,13 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         where: companyId ? { companyId } : {},
         orderBy: [{ date: 'desc' }, { startTime: 'asc' }],
       })) as unknown as Record<string, unknown>[];
-      const minutesList = (await db.meetingMinutes.findMany({
-        where: companyId ? { companyId } : {},
-        orderBy: { createdAt: 'desc' },
-      })) as unknown as Record<string, unknown>[];
+      const minutesList = (await minutesWithHeal(
+        db,
+        () => db.meetingMinutes.findMany({
+          where: companyId ? { companyId } : {},
+          orderBy: { createdAt: 'desc' },
+        })
+      )) as unknown as Record<string, unknown>[];
       const actionItems = (await db.meetingActionItem.findMany({
         where: companyId ? { companyId } : {},
         orderBy: [{ dueDate: 'asc' }],
@@ -919,14 +959,17 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
          * submissions (employeeId set, created via /api/meetings/my/minutes)
          * are independent rows and never block the official record — and the
          * official record never overwrites them. */
-        const existing = await db.meetingMinutes.findFirst({
-          where: { meetingId: data.meetingId, employeeId: null },
-          select: { id: true },
+        const created = await minutesWithHeal(db, async () => {
+          const existing = await db.meetingMinutes.findFirst({
+            where: { meetingId: data.meetingId, employeeId: null },
+            select: { id: true },
+          });
+          if (existing) throw new Conflict409('Minutes already exist for this meeting.');
+          return await db.meetingMinutes.create({ data: { ...data, employeeId: null, employeeName: null, companyId } });
         });
-        if (existing) return bad('Minutes already exist for this meeting.', 409);
-        const created = await db.meetingMinutes.create({ data: { ...data, employeeId: null, employeeName: null, companyId } });
         return json({ minutes: mapMinutes(created as unknown as Record<string, unknown>) }, 201);
       } catch (e) {
+        if (e instanceof Conflict409) return bad(e.message, 409);
         console.error('[meetings] create minutes error:', e);
         return bad('Could not save the minutes.', 500);
       }
@@ -936,14 +979,17 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       const data = mapInput(input);
       if (!data.summary) return bad('Summary is required.');
       try {
-        const existing = await db.meetingMinutes.findUnique({ where: { id } });
-        if (!existing) return bad('Minutes not found.', 404);
-        const updated = await db.meetingMinutes.update({
-          where: { id },
-          data: { summary: data.summary, keyPoints: data.keyPoints, decisions: data.decisions, attachments: data.attachments },
+        const updated = await minutesWithHeal(db, async () => {
+          const existing = await db.meetingMinutes.findUnique({ where: { id } });
+          if (!existing) throw new NotFound404('Minutes not found.');
+          return await db.meetingMinutes.update({
+            where: { id },
+            data: { summary: data.summary, keyPoints: data.keyPoints, decisions: data.decisions, attachments: data.attachments },
+          });
         });
         return json({ minutes: mapMinutes(updated as unknown as Record<string, unknown>) });
       } catch (e) {
+        if (e instanceof NotFound404) return bad(e.message, 404);
         console.error('[meetings] update minutes error:', e);
         return bad('Could not update the minutes.', 500);
       }
@@ -951,7 +997,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     if (method === 'DELETE' && id) {
       try {
-        await db.meetingMinutes.delete({ where: { id } });
+        await minutesWithHeal(db, () => db.meetingMinutes.delete({ where: { id } }));
         return json({ ok: true });
       } catch (e) {
         console.error('[meetings] delete minutes error:', e);
@@ -1058,7 +1104,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           if (!minutesId || !myEmployeeId) {
             return bad('You can only upload attachments to your own minutes submissions.', 403);
           }
-          const ownMinutes = await db.meetingMinutes.findUnique({ where: { id: minutesId } });
+          const ownMinutes = await minutesWithHeal(db, () => db.meetingMinutes.findUnique({ where: { id: minutesId } }));
           if (!ownMinutes || ownMinutes.employeeId !== myEmployeeId) {
             return bad('You can only upload attachments to your own minutes submissions.', 403);
           }
@@ -1120,7 +1166,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           };
           authorized = await involvedIn(rec.meetingId as string | null);
           if (!authorized && rec.minutesId) {
-            const mins = await db.meetingMinutes.findUnique({ where: { id: rec.minutesId } });
+            const mins = await minutesWithHeal(db, () => db.meetingMinutes.findUnique({ where: { id: rec.minutesId as string } }));
             if (mins) authorized = await involvedIn(mins.meetingId as string);
           }
           if (!authorized) return bad('You are not authorized to download this attachment.', 403);
@@ -1151,7 +1197,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           const rec = await db.meetingAttachment.findUnique({ where: { id } });
           let ownMinutes = false;
           if (rec?.minutesId) {
-            const mins = await db.meetingMinutes.findUnique({ where: { id: rec.minutesId } });
+            const mins = await minutesWithHeal(db, () => db.meetingMinutes.findUnique({ where: { id: rec.minutesId as string } }));
             ownMinutes = Boolean(mins && mins.employeeId === myEmployeeId);
           }
           if (!ownMinutes) return bad('You can only delete attachments of your own minutes submissions.', 403);
@@ -1360,10 +1406,13 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           .map(mapInvitation);
 
         const minutesRaw = myMeetingIds.length
-          ? ((await db.meetingMinutes.findMany({
-              where: { meetingId: { in: myMeetingIds } },
-              orderBy: { createdAt: 'desc' },
-            })) as unknown as Record<string, unknown>[])
+          ? ((await minutesWithHeal(
+              db,
+              () => db.meetingMinutes.findMany({
+                where: { meetingId: { in: myMeetingIds } },
+                orderBy: { createdAt: 'desc' },
+              })
+            )) as unknown as Record<string, unknown>[])
           : [];
         const actionItemsRaw = (await db.meetingActionItem.findMany({
           where: { assignedToId: myEmployeeId, ...(companyId ? { companyId } : {}) },
@@ -1496,7 +1545,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         const pids = parseJsonArray(meeting.participants).map(String);
         const authorized = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
         if (!authorized) return bad('You can only submit minutes for meetings you attend.', 403);
-        const created = await db.meetingMinutes.create({
+        const created = await minutesWithHeal(db, () => db.meetingMinutes.create({
           data: {
             meetingId,
             employeeId: myEmployeeId,
@@ -1512,7 +1561,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
              * company. */
             companyId: (meeting.companyId as string) || companyId || null,
           },
-        });
+        }));
         return json({ minutes: mapMinutes(created as unknown as Record<string, unknown>) }, 201);
       } catch (e) {
         console.error('[meetings] my create minutes error:', e);
@@ -1526,23 +1575,29 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       if (!data.summary) return bad('A meeting summary is required.');
       if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
       try {
-        const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
-        if (!existing) return bad('Minutes not found.', 404);
-        if (existing.employeeId !== myEmployeeId) {
-          return bad('You can only edit your own minutes submissions.', 403);
-        }
-        const updated = await db.meetingMinutes.update({
-          where: { id: itemId },
-          data: {
-            summary: data.summary,
-            keyPoints: data.keyPoints,
-            decisions: data.decisions,
-            actionItems: data.actionItems,
-            attachments: data.attachments,
-          },
+        const updated = await minutesWithHeal(db, async () => {
+          const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
+          if (!existing) throw new NotFound404('Minutes not found.');
+          if (existing.employeeId !== myEmployeeId) {
+            throw new Error('You can only edit your own minutes submissions.');
+          }
+          return await db.meetingMinutes.update({
+            where: { id: itemId },
+            data: {
+              summary: data.summary,
+              keyPoints: data.keyPoints,
+              decisions: data.decisions,
+              actionItems: data.actionItems,
+              attachments: data.attachments,
+            },
+          });
         });
         return json({ minutes: mapMinutes(updated as unknown as Record<string, unknown>) });
       } catch (e) {
+        if (e instanceof NotFound404) return bad(e.message, 404);
+        if (e instanceof Error && e.message === 'You can only edit your own minutes submissions.') {
+          return bad(e.message, 403);
+        }
         console.error('[meetings] my update minutes error:', e);
         return bad('Could not update your minutes.', 500);
       }
@@ -1552,18 +1607,24 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
     if (method === 'DELETE' && rest[0] === 'minutes' && itemId) {
       if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
       try {
-        const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
-        if (!existing) return bad('Minutes not found.', 404);
-        if (existing.employeeId !== myEmployeeId) {
-          return bad('You can only delete your own minutes submissions.', 403);
-        }
-        await db.$transaction(async (tx) => {
-          /* Stored files uploaded for this submission go with it. */
-          await tx.meetingAttachment.deleteMany({ where: { minutesId: itemId } });
-          await tx.meetingMinutes.delete({ where: { id: itemId } });
+        await minutesWithHeal(db, async () => {
+          const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
+          if (!existing) throw new NotFound404('Minutes not found.');
+          if (existing.employeeId !== myEmployeeId) {
+            throw new Error('You can only delete your own minutes submissions.');
+          }
+          await db.$transaction(async (tx) => {
+            /* Stored files uploaded for this submission go with it. */
+            await tx.meetingAttachment.deleteMany({ where: { minutesId: itemId } });
+            await tx.meetingMinutes.delete({ where: { id: itemId } });
+          });
         });
         return json({ ok: true });
       } catch (e) {
+        if (e instanceof NotFound404) return bad(e.message, 404);
+        if (e instanceof Error && e.message === 'You can only delete your own minutes submissions.') {
+          return bad(e.message, 403);
+        }
         console.error('[meetings] my delete minutes error:', e);
         return bad('Could not delete your minutes.', 500);
       }

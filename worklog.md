@@ -6572,3 +6572,30 @@ counts as baseline; new files clean.
 
 Deploy note: build-time schema sync applies the additive migration to the
 production platform + tenant DBs before the new code serves.
+
+## 2026-12-19 — fix(meetings): runtime self-heal for the employee-minutes columns on tenant DBs
+
+Live verification of the Employee-Side Meeting Minutes on the fresh production
+deployment found GET /api/meetings/my/state failing (500) for employees who
+attend meetings: the build-time scripts/tenant-schema-sync.js connects to the
+Supabase pooler URL but ignores its ?schema= tenant parameter, so it never
+applied the new MeetingMinutes columns (employeeId / employeeName /
+actionItems + unique drop) to the per-tenant schemas — while the runtime
+Prisma client DOES target the tenant schema, so its minutes query hit missing
+columns.
+
+Fix: every MeetingMinutes query in src/lib/meetings/api.ts (both state
+snapshots, admin create/update/delete, employee my/minutes create/update/
+delete, and the attachment ownership lookups) now runs through
+minutesWithHeal() — the existing withSchemaSync belt-and-suspenders wrapper
+(src/lib/schema-sync.ts) with a 6-statement idempotent DDL heal set applied
+on the SAME database client the failing query used (tenant-correct). On
+first drift: query fails with "column does not exist" → heal applies the
+columns/index + drops the legacy unique → query retried once → succeeds.
+
+Verified locally by deliberately dropping the columns from the local tenant
+DB (simulating the production drift) and running the full E2E:
+scripts/e2e-employee-minutes.cjs 26/26 PASS — the heal re-added
+employeeId/employeeName/actionItems + indexes on first use, and every
+employee/admin minutes operation (including multi-employee submissions and
+ownership 403s) worked from the healed schema.
