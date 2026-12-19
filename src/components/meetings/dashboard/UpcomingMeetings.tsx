@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { CalendarDays, Clock, MapPin, MoreVertical, ChevronRight } from 'lucide-react';
 import { useApp } from '../DataProvider';
 import type { Meeting } from '@/lib/meetings/types';
-import { getUpcomingByPhase, canJoinNow } from '@/lib/meetings/status';
+import { getUpcomingByPhase } from '@/lib/meetings/status';
 import { fmtRange, fmtDateShort, weekday, meetingLocation } from '@/lib/meetings/utils';
 import { FacePile, Menu } from '../ui';
 
@@ -54,12 +54,15 @@ export default function UpcomingMeetings({ onOpenMeeting }: { onOpenMeeting: (m:
               </div>
             </div>
             <FacePile ids={m.participantIds} employees={db.employees} />
-            {m.meetingLink && canJoinNow(m, now) ? (
+            {/* Reference behaviour: any meeting with a link shows the green
+             * Join button (no time-window gating) and joins the call directly
+             * in a new tab. */}
+            {m.meetingLink ? (
               <button
                 className="btn-join"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenMeeting(m);
+                  window.open(m.meetingLink, '_blank', 'noopener,noreferrer');
                 }}
               >
                 ▶ Join

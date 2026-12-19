@@ -405,6 +405,35 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       }
     }
   }
+  /* Final fallback (Schedule Loading fix): an admin account with NO
+   * employee record at all (e.g. a tenant_admin never linked to an
+   * Employee row) would leave `me` null, currentUserId empty and
+   * /meetings/schedule stuck on "Loading…" forever. Synthesize the caller
+   * entry from the logged-in User row, keyed by the stable `user:<id>`.
+   * organizer/participants/assignedTo are plain JSON string columns —
+   * never foreign keys — so this id is safe to persist and round-trip. */
+  if (!me && userId) {
+    try {
+      const userRow = (await db.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, email: true },
+      })) as Record<string, unknown> | null;
+      if (userRow) {
+        const userName = String(userRow.name ?? '') || email || 'You';
+        const nameParts = userName.split(' ').filter(Boolean);
+        me = {
+          id: `user:${userId}`,
+          companyId: null,
+          firstName: nameParts[0] ?? '',
+          lastName: nameParts.slice(1).join(' '),
+          designation: null,
+          department: null,
+        };
+      }
+    } catch {
+      /* User table not reachable on this database — module stays read-only */
+    }
+  }
   const myEmployeeId = me ? String(me.id) : '';
   const myCompanyId = me ? ((me.companyId as string) || null) : null;
 

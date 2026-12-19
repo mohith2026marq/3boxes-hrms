@@ -11,9 +11,13 @@ import type { Minutes } from '@/lib/meetings/types';
 import PageBanner from '@/components/meetings/PageBanner';
 import { Avatar, MeetingBadge, Modal, Empty } from '@/components/meetings/ui';
 import AttachmentPicker from '@/components/meetings/AttachmentPicker';
-import { fmtDate, fmtRange, durationLabel, downloadFile, downloadBlob, todayYMD } from '@/lib/meetings/utils';
+import { fmtDate, fmtRange, durationLabel, downloadFile, downloadBlob, todayYMD, addDaysISO } from '@/lib/meetings/utils';
 
 type Tab = 'minutes' | 'attendees' | 'actions' | 'attachments';
+/* Meeting-date window filter (reference design): All Time / Last Week /
+ * Last Month / Last 3 Months. */
+type RangeKey = 'all' | 'week' | 'month' | 'quarter';
+const RANGE_DAYS: Record<RangeKey, number | null> = { all: null, week: 7, month: 30, quarter: 90 };
 
 export default function MeetingMinutesPage() {
   return (
@@ -31,6 +35,7 @@ function MeetingMinutes() {
   const [tab, setTab] = useState<Tab>('minutes');
   const [q, setQ] = useState('');
   const [scope, setScope] = useState<'all' | 'my' | 'team'>('all');
+  const [range, setRange] = useState<RangeKey>('quarter');
   const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; minutes?: Minutes } | null>(null);
 
   React.useEffect(() => {
@@ -38,16 +43,36 @@ function MeetingMinutes() {
     if (f) setFocus(f);
   }, [params]);
 
-  const entries = useMemo(() => {
+  /* Every minutes row paired with its meeting — the base for the tab
+   * badges (per-scope counts) and the visible list. */
+  const basePairs = useMemo(() => {
     if (!db) return [];
     return db.minutesList
       .map((min) => ({ min, meet: db.meetings.find((m) => m.id === min.meetingId)! }))
-      .filter((x) => x.meet)
+      .filter((x) => x.meet);
+  }, [db]);
+
+  const scopeCounts = useMemo(() => {
+    if (!db) return { all: 0, my: 0, team: 0 };
+    const myDept = db.employees.find((e) => e.id === db.currentUserId)?.department;
+    return {
+      all: basePairs.length,
+      my: basePairs.filter((x) => x.meet.organizerId === db.currentUserId || x.meet.participantIds.includes(db.currentUserId)).length,
+      team: basePairs.filter((x) => myDept && x.meet.department === myDept).length,
+    };
+  }, [db, basePairs]);
+
+  const entries = useMemo(() => {
+    if (!db) return [];
+    const rangeDays = RANGE_DAYS[range];
+    const cutoff = rangeDays === null ? null : addDaysISO(todayYMD(), -rangeDays);
+    return basePairs
       .filter((x) => (scope === 'my' ? x.meet.organizerId === db.currentUserId || x.meet.participantIds.includes(db.currentUserId) : true))
       .filter((x) => (scope === 'team' ? x.meet.department === db.employees.find((e) => e.id === db.currentUserId)?.department : true))
       .filter((x) => (q.trim() ? x.meet.title.toLowerCase().includes(q.trim().toLowerCase()) : true))
+      .filter((x) => (cutoff ? x.meet.date >= cutoff : true))
       .sort((a, b) => (b.meet.date + b.meet.startTime).localeCompare(a.meet.date + a.meet.startTime));
-  }, [db, q, scope]);
+  }, [db, q, scope, range, basePairs]);
 
   const selected = entries.find((x) => x.min.id === (focus ?? entries[0]?.min.id)) ?? entries[0];
   const meeting = selected?.meet;
@@ -101,15 +126,24 @@ function MeetingMinutes() {
       <div className="card" style={{ padding: 12 }}>
         <div className="pills">
           <button className={`pill${scope === 'all' ? ' on' : ''}`} onClick={() => setScope('all')}>
-            All Meetings <span className="cnt">{db.minutesList.length}</span>
+            All Meetings <span className="cnt">{scopeCounts.all}</span>
           </button>
           <button className={`pill${scope === 'my' ? ' on' : ''}`} onClick={() => setScope('my')}>
-            My Meetings
+            My Meetings <span className="cnt">{scopeCounts.my}</span>
           </button>
           <button className={`pill${scope === 'team' ? ' on' : ''}`} onClick={() => setScope('team')}>
-            Team Meetings
+            Team Meetings <span className="cnt">{scopeCounts.team}</span>
           </button>
           <span className="spacer" style={{ marginLeft: 'auto' }} />
+          <div className="inp inp-fixed" style={{ height: 32, width: 150, flex: 'none' }}>
+            <CalendarDays size={13} />
+            <select value={range} onChange={(e) => setRange(e.target.value as RangeKey)}>
+              <option value="all">All Time</option>
+              <option value="week">Last Week</option>
+              <option value="month">Last Month</option>
+              <option value="quarter">Last 3 Months</option>
+            </select>
+          </div>
           <div className="inp inp-fixed" style={{ height: 32, width: 210, flex: 'none' }}>
             <Search size={13} />
             <input placeholder="Search meeting…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -131,6 +165,9 @@ function MeetingMinutes() {
                   {fmtDate(meet.date)} · {fmtRange(meet.startTime, meet.endTime)}
                 </div>
               </div>
+              {meet.status === 'completed' && (
+                <span className="bdg green" style={{ flex: 'none' }}>Completed</span>
+              )}
               <ChevronRight size={13} style={{ stroke: 'var(--faint)' }} />
             </div>
           ))}

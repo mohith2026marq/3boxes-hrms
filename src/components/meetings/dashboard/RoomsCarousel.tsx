@@ -5,9 +5,22 @@
  * ======================================================================= */
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { DoorOpen, ChevronRight, Users, MonitorPlay } from 'lucide-react';
+import { DoorOpen, ChevronRight, Users, Projector, Video, Wifi, Presentation, Snowflake, Tv, MonitorPlay } from 'lucide-react';
 import { useApp } from '../DataProvider';
 import { roomConflict, todayYMD } from '@/lib/meetings/utils';
+
+/* One dedicated icon per facility label (reference design): projector /
+ * video conference / Wi-Fi / whiteboard / air conditioning / TV display. */
+function facilityIcon(f: string) {
+  const key = f.toLowerCase();
+  if (key.includes('projector')) return <Projector size={12} />;
+  if (key.includes('video')) return <Video size={12} />;
+  if (key.includes('wi-fi') || key.includes('wifi')) return <Wifi size={12} />;
+  if (key.includes('whiteboard')) return <Presentation size={12} />;
+  if (key.includes('air')) return <Snowflake size={12} />;
+  if (key.includes('tv')) return <Tv size={12} />;
+  return <MonitorPlay size={12} />;
+}
 
 export default function RoomsCarousel() {
   const { db } = useApp();
@@ -47,10 +60,12 @@ export default function RoomsCarousel() {
             <Users size={12} />
             {room.capacity}
           </span>
-          <span className="mi">
-            <MonitorPlay size={12} />
-            {room.facilities[0]}
-          </span>
+          {room.facilities.slice(0, 3).map((f) => (
+            <span className="mi" key={f}>
+              {facilityIcon(f)}
+              {f}
+            </span>
+          ))}
         </div>
         <button className="btn-book" onClick={() => router.push(`/meetings/book-room?roomId=${room.id}`)}>
           Book Now
