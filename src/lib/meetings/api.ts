@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest, getClientSchema } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
-import { withSchemaSync } from '@/lib/schema-sync';
+
 
 /* ──────────────────────────────────────────────────────────────────────────
  * Employee-Side Meeting Minutes · schema drift self-heal
@@ -50,13 +50,38 @@ function minutesHealStatements(schema: string | null): string[] {
   return stmts;
 }
 
-/** Wrap a MeetingMinutes query with drift self-heal (see above). */
-function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
+/** Wrap a MeetingMinutes query with drift self-heal (see above).
+ * Same semantics as withSchemaSync (drift error → idempotent heal → retry
+ * once) but implemented inline so heal failures are aggregated into the
+ * thrown error — diagnosable through the authenticated 500 diag field. */
+async function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
+  const client = db as { $executeRawUnsafe: (query: string) => Promise<unknown> };
   const schema = getClientSchema(db as object);
-  return withSchemaSync(fn, {
-    db: db as { $executeRawUnsafe: (query: string) => Promise<unknown> },
-    healStatements: minutesHealStatements(schema),
-  });
+  const statements = minutesHealStatements(schema);
+  try {
+    return await fn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/column .* does not exist|does not exist in the current database|relation .* does not exist/i.test(msg)) {
+      throw err;
+    }
+    const healErrors: string[] = [];
+    for (const stmt of statements) {
+      try {
+        await client.$executeRawUnsafe(stmt);
+      } catch (healErr) {
+        healErrors.push(String(healErr instanceof Error ? healErr.message : healErr).slice(0, 120));
+      }
+    }
+    try {
+      return await fn(); // retry once after the heal
+    } catch (retryErr) {
+      const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+      throw new Error(
+        `minutes heal failed (schema=${schema ?? 'public'}; healErrors=[${healErrors.slice(0, 5).join(' | ')}]); retry: ${retryMsg.slice(0, 140)}`
+      );
+    }
+  }
 }
 
 /* Typed control-flow markers so a wrapped minutes query can surface its own
