@@ -46,7 +46,7 @@
  */
 
 import { PrismaClient } from '@/generated/prisma/client'
-import { createDbAdapter } from '@/lib/db-adapter'
+import { createDbAdapter, extractSchemaParam } from '@/lib/db-adapter'
 import { db as platformDb } from '@/lib/db'
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth'
 import { DEMO_HIDDEN_SLUGS, isTestPlatformHost, isLocalDevHost } from '@/lib/tenant-filter'
@@ -56,6 +56,19 @@ const tenantDbCache = new Map<string, { client: PrismaClient; lastAccess: number
 // Dashboard pages often start several API calls together. Coalesce cold
 // tenant lookups so one page load creates only one Prisma client per tenant.
 const tenantDbPending = new Map<string, Promise<PrismaClient>>()
+
+/* PrismaClient → the Supabase schema it targets (from the ?schema= parameter
+ * of its registry connection string), or null when the client uses the
+ * default public schema. Runtime drift heals use this to schema-QUALIFY raw
+ * DDL: Prisma's query compiler qualifies regular queries itself, but raw
+ * $executeRawUnsafe statements follow the connection's default search_path
+ * (public), which is the WRONG schema for schema-per-tenant databases. */
+const clientSchemaMap = new WeakMap<object, string | null>()
+
+/** The schema name a specific Prisma client targets (null = public). */
+export function getClientSchema(client: object): string | null {
+  return clientSchemaMap.get(client) ?? null
+}
 
 // Clean up cache entries older than 5 minutes (300000ms)
 const CACHE_TTL = 300000
@@ -270,6 +283,7 @@ export async function getDbForTenant(tenantSlug: string): Promise<PrismaClient> 
       console.log(`[TenantDB] Routing to dedicated DB "${tenantDbRecord.databaseName}" for tenant "${tenantSlug}"`)
       const adapter = createDbAdapter(tenantDbRecord.connectionString)
       const tenantClient = new PrismaClient({ adapter })
+      clientSchemaMap.set(tenantClient, extractSchemaParam(tenantDbRecord.connectionString).schema ?? null)
       tenantDbCache.set(tenantSlug, {
         client: tenantClient,
         lastAccess: Date.now(),

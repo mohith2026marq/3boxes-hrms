@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest } from '@/lib/tenant-db';
+import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest, getClientSchema } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
 import { withSchemaSync } from '@/lib/schema-sync';
 
@@ -9,26 +9,53 @@ import { withSchemaSync } from '@/lib/schema-sync';
  * The Employee-Side Meeting Minutes columns (employeeId / employeeName /
  * actionItems + the dropped one-per-meeting unique) are applied at BUILD time
  * by scripts/schema-sync.js + tenant-schema-sync.js. On tenant databases that
- * the build-time sync could not reach (per-tenant schemas behind pooler URLs),
- * the first minutes query fails with Prisma's "column does not exist". These
- * idempotent DDL statements heal the drift ON THE SAME database client the
- * failing query used (per-tenant correct), then the query is retried once —
- * the withSchemaSync belt-and-suspenders pattern used across the HRMS APIs.
+ * the build-time sync could not reach (per-tenant Supabase schemas behind
+ * pooler URLs), the first minutes query fails with Prisma's "column does not
+ * exist". These idempotent DDL statements heal the drift ON THE SAME database
+ * client the failing query used, then the query is retried once — the
+ * withSchemaSync belt-and-suspenders pattern used across the HRMS APIs.
+ *
+ * IMPORTANT — schema qualification: Prisma's query compiler qualifies every
+ * regular query with the tenant schema itself, but raw $executeRawUnsafe
+ * statements follow the connection's default search_path (public), which on
+ * schema-per-tenant Supabase databases is the WRONG schema. The heal
+ * therefore resolves the client's schema (getClientSchema) and qualifies
+ * every statement with it; when the client targets the default public
+ * schema (platform DB / database-per-tenant setups) the statements stay
+ * unqualified. Both variants are attempted when a schema is known, so the
+ * heal also covers pooler connections whose search_path is already correct.
  * ────────────────────────────────────────────────────────────────────────── */
-const MINUTES_HEAL_STATEMENTS: string[] = [
-  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeId" TEXT`,
-  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeName" TEXT`,
-  `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "actionItems" TEXT`,
-  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_employeeId_idx" ON "MeetingMinutes"("employeeId")`,
-  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_idx" ON "MeetingMinutes"("meetingId")`,
-  `DROP INDEX IF EXISTS "MeetingMinutes_meetingId_key"`,
+const MINUTES_HEAL_COLUMNS: [string, string][] = [
+  ['employeeId', 'TEXT'],
+  ['employeeName', 'TEXT'],
+  ['actionItems', 'TEXT'],
 ];
+
+function minutesHealStatements(schema: string | null): string[] {
+  const t = (table: string) => (schema ? `"${schema}"."${table}"` : `"${table}"`);
+  const idx = (name: string) => (schema ? `"${schema}"."${name}"` : `"${name}"`);
+  const stmts: string[] = [];
+  for (const [col, type] of MINUTES_HEAL_COLUMNS) {
+    stmts.push(`ALTER TABLE ${t('MeetingMinutes')} ADD COLUMN IF NOT EXISTS "${col}" ${type}`);
+  }
+  stmts.push(`CREATE INDEX IF NOT EXISTS "MeetingMinutes_employeeId_idx" ON ${t('MeetingMinutes')}("employeeId")`);
+  stmts.push(`CREATE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_idx" ON ${t('MeetingMinutes')}("meetingId")`);
+  stmts.push(`DROP INDEX IF EXISTS ${idx('MeetingMinutes_meetingId_key')}`);
+  if (schema) {
+    /* Cover the case where the pooler connection's search_path already
+     * points at the tenant schema (unqualified forms then hit the right
+     * tables) — idempotent, so running both sets is always safe. */
+    for (const stmt of minutesHealStatements(null)) stmts.push(stmt);
+  }
+  return stmts;
+}
 
 /** Wrap a MeetingMinutes query with drift self-heal (see above). */
 function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
+  const schema = getClientSchema(db as object);
   return withSchemaSync(fn, {
     db: db as { $executeRawUnsafe: (query: string) => Promise<unknown> },
-    healStatements: MINUTES_HEAL_STATEMENTS,
+    healStatements: minutesHealStatements(schema),
   });
 }
 

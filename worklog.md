@@ -6599,3 +6599,23 @@ scripts/e2e-employee-minutes.cjs 26/26 PASS — the heal re-added
 employeeId/employeeName/actionItems + indexes on first use, and every
 employee/admin minutes operation (including multi-employee submissions and
 ownership 403s) worked from the healed schema.
+
+## 2026-12-19 — fix(meetings): schema-qualify the minutes drift heal (Supabase schema-per-tenant)
+
+The first heal pass (6f3bfb9a) still 500-ed on live: raw $executeRawUnsafe
+heal statements follow the connection's default search_path (public) while
+Prisma's query compiler qualifies regular queries with the per-tenant schema —
+so the unqualified DDL altered the PLATFORM schema (a no-op there) instead of
+the tenant schema. Fix: tenant-db.ts now registers each dedicated tenant
+client's ?schema= parameter at creation (WeakMap + getClientSchema export);
+api.ts's minutesWithHeal resolves it and schema-qualifies every heal
+statement (`ALTER TABLE "<schema>"."MeetingMinutes" …`), with the unqualified
+forms appended as a second idempotent pass for connections whose search_path
+already points at the tenant schema. Local re-verification: columns dropped
+(drift simulated) → E2E 26/26 → heal restored employeeId/employeeName/
+actionItems + indexes.
+
+Note for future schema work: scripts/tenant-schema-sync.js should eventually
+honor the ?schema= parameter of the registry URLs the same way (its inventory
+and DDL are all unqualified public-schema today); the runtime heal covers the
+meetings feature meanwhile.
