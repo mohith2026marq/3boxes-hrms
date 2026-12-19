@@ -133,7 +133,17 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
     router.push('/login');
   };
 
-  const companyLabel = (user?.role || ctxRole) === 'employee' ? (ownCompany?.name || 'My Company') : effectiveCompanyLabel(user?.role || ctxRole);
+  /* Reference design: when no specific company or group is selected the
+   * switcher reads "All companies (group)" instead of the tenant name —
+   * the label tenants admins see most of the time. Specific company/group
+   * selections keep their real names. */
+  let companyLabel: string;
+  if ((user?.role || ctxRole) === 'employee') {
+    companyLabel = ownCompany?.name || 'My Company';
+  } else {
+    companyLabel = effectiveCompanyLabel(user?.role || ctxRole);
+    if (companyLabel.endsWith('(all)')) companyLabel = 'All companies (group)';
+  }
   const userInitials = (user?.name || 'TA')
     .split(' ')
     .map((w) => w[0] || '')

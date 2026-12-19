@@ -11,13 +11,9 @@ import type { Minutes } from '@/lib/meetings/types';
 import PageBanner from '@/components/meetings/PageBanner';
 import { Avatar, MeetingBadge, Modal, Empty } from '@/components/meetings/ui';
 import AttachmentPicker from '@/components/meetings/AttachmentPicker';
-import { fmtDate, fmtRange, durationLabel, downloadFile, downloadBlob, todayYMD, addDaysISO } from '@/lib/meetings/utils';
+import { fmtDate, fmtRange, durationLabel, downloadFile, downloadBlob } from '@/lib/meetings/utils';
 
 type Tab = 'minutes' | 'attendees' | 'actions' | 'attachments';
-/* Meeting-date window filter (reference design): All Time / Last Week /
- * Last Month / Last 3 Months. */
-type RangeKey = 'all' | 'week' | 'month' | 'quarter';
-const RANGE_DAYS: Record<RangeKey, number | null> = { all: null, week: 7, month: 30, quarter: 90 };
 
 export default function MeetingMinutesPage() {
   return (
@@ -35,7 +31,6 @@ function MeetingMinutes() {
   const [tab, setTab] = useState<Tab>('minutes');
   const [q, setQ] = useState('');
   const [scope, setScope] = useState<'all' | 'my' | 'team'>('all');
-  const [range, setRange] = useState<RangeKey>('quarter');
   const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; minutes?: Minutes } | null>(null);
 
   React.useEffect(() => {
@@ -64,15 +59,12 @@ function MeetingMinutes() {
 
   const entries = useMemo(() => {
     if (!db) return [];
-    const rangeDays = RANGE_DAYS[range];
-    const cutoff = rangeDays === null ? null : addDaysISO(todayYMD(), -rangeDays);
     return basePairs
       .filter((x) => (scope === 'my' ? x.meet.organizerId === db.currentUserId || x.meet.participantIds.includes(db.currentUserId) : true))
       .filter((x) => (scope === 'team' ? x.meet.department === db.employees.find((e) => e.id === db.currentUserId)?.department : true))
       .filter((x) => (q.trim() ? x.meet.title.toLowerCase().includes(q.trim().toLowerCase()) : true))
-      .filter((x) => (cutoff ? x.meet.date >= cutoff : true))
       .sort((a, b) => (b.meet.date + b.meet.startTime).localeCompare(a.meet.date + a.meet.startTime));
-  }, [db, q, scope, range, basePairs]);
+  }, [db, q, scope, basePairs]);
 
   const selected = entries.find((x) => x.min.id === (focus ?? entries[0]?.min.id)) ?? entries[0];
   const meeting = selected?.meet;
@@ -135,15 +127,6 @@ function MeetingMinutes() {
             Team Meetings <span className="cnt">{scopeCounts.team}</span>
           </button>
           <span className="spacer" style={{ marginLeft: 'auto' }} />
-          <div className="inp inp-fixed" style={{ height: 32, width: 150, flex: 'none' }}>
-            <CalendarDays size={13} />
-            <select value={range} onChange={(e) => setRange(e.target.value as RangeKey)}>
-              <option value="all">All Time</option>
-              <option value="week">Last Week</option>
-              <option value="month">Last Month</option>
-              <option value="quarter">Last 3 Months</option>
-            </select>
-          </div>
           <div className="inp inp-fixed" style={{ height: 32, width: 210, flex: 'none' }}>
             <Search size={13} />
             <input placeholder="Search meeting…" value={q} onChange={(e) => setQ(e.target.value)} />

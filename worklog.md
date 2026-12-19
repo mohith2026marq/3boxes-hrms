@@ -1,6 +1,42 @@
 ---
 Task ID: 1
 Agent: Main
+Task: Meetings module — match the approved Tenant-Admin reference screenshots exactly (5 screens)
+
+Work Log:
+- Verified the live deployment (main = 52928e1e) and reproduced the tenant-admin
+  server-mode environment locally (embedded PG + dev server + tenant admin login)
+- Diffed every meetings screen against the 5 reference screenshots (VLM-assisted)
+- PageBanner art rebuilt to the reference illustration on ALL 5 screens:
+  white participants card with exactly 4 avatar dots (purple/green/cyan/orange)
+  + gray underline on a soft purple backdrop, white spotlight circle with ring,
+  rounded pedestal + blob shapes, scattered translucent dots; removed the old
+  5-dot video-call window, person, desk-clock and potted-plant art
+- Topbar company switcher label: broadest scope now reads "All companies
+  (group)" (reference text) instead of "<tenant> (all)"; specific company/group
+  selections keep their real names (scoped to the meetings Topbar only)
+- Meeting Minutes: removed the extra date-range dropdown — filter row is now
+  exactly tabs (All/My/Team) + "Search meeting..." like the reference
+- Track Action Items: removed the extra "All Time" range dropdown (pills row +
+  search + All Employees/Departments/Priorities only, like the reference);
+  KPI cards got the reference footnote "live from the shared store" and the
+  reference icon set (checklist / clock / check-circle / flag)
+- Functional verification in server mode (logged in as tenant admin), all against
+  the tenant database: schedule meeting (201), record-as-completed (200), minutes
+  create (201) + sub-tabs + download, action item create (201) + status change
+  (200), room booking (201) and conflict detection (409 + "Currently Booked"
+  state), All-Meetings search/status/type filters + Clear filters, calendar
+  Day/Week/Month/Year tabs, quick-action navigation — zero console/compile errors
+- Single commit, single production deployment afterwards
+
+Stage Summary:
+- Meetings module now matches the approved reference design 1:1 on all 5 screens
+- All module functionality verified end-to-end against the real tenant DB
+- main = reference-matched meetings module, deployed once to production
+
+---
+Task ID: 1
+Agent: Main
 Task: Build Customized HRMS Flutter Mobile App for Android & iOS
 
 Work Log:

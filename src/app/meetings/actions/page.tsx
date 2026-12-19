@@ -6,7 +6,7 @@
  * ======================================================================= */
 import React, { useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ListChecks, CalendarDays, Hourglass, Clock, Flag, MoreVertical, Plus, BarChart3, Download, CalendarCheck, Lightbulb, ChevronRight, Pencil, Trash2, CheckCircle2 } from 'lucide-react';
+import { ListChecks, CalendarDays, Clock, Flag, MoreVertical, Plus, BarChart3, Download, CalendarCheck, Lightbulb, ChevronRight, Pencil, Trash2, CheckCircle2 } from 'lucide-react';
 import { useApp } from '@/components/meetings/DataProvider';
 import type { ActionItem, ActionItemInput, ActionStatus, Priority } from '@/lib/meetings/types';
 import { meetingPhase, PHASE_BADGES } from '@/lib/meetings/status';
@@ -15,10 +15,6 @@ import { Avatar, StatusBadge, PriorityBadge, OverdueBadge, DueSoonBadge, Modal, 
 import { fmtDate, fmtDateShort, todayYMD, addDaysISO, downloadFile, isOverdue } from '@/lib/meetings/utils';
 
 type Pill = 'all' | 'pending' | 'in-progress' | 'completed' | 'overdue';
-/* Due-date window filter (reference design): All Time / Last Week /
- * Last Month / Last 3 Months. */
-type RangeKey = 'all' | 'week' | 'month' | 'quarter';
-const RANGE_DAYS: Record<RangeKey, number | null> = { all: null, week: 7, month: 30, quarter: 90 };
 
 export default function TrackActionItemsPage() {
   return (
@@ -37,7 +33,6 @@ function TrackActionItems() {
   const [emp, setEmp] = useState('all');
   const [dept, setDept] = useState('all');
   const [prio, setPrio] = useState('all');
-  const [range, setRange] = useState<RangeKey>('all');
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ item?: ActionItem } | null>(null);
   const [analytics, setAnalytics] = useState(false);
@@ -54,13 +49,8 @@ function TrackActionItems() {
     if (emp !== 'all') arr = arr.filter((a) => a.assignedToId === emp);
     if (dept !== 'all') arr = arr.filter((a) => a.department === dept);
     if (prio !== 'all') arr = arr.filter((a) => a.priority === prio);
-    const rangeDays = RANGE_DAYS[range];
-    if (rangeDays !== null) {
-      const cutoff = addDaysISO(todayYMD(), -rangeDays);
-      arr = arr.filter((a) => a.dueDate >= cutoff);
-    }
     return arr.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  }, [db, pill, q, emp, dept, prio, range, meetingFilter]);
+  }, [db, pill, q, emp, dept, prio, meetingFilter]);
 
   const stats = useMemo(() => {
     if (!db) return { total: 0, pending: 0, inprog: 0, done: 0, overdue: 0 };
@@ -118,8 +108,8 @@ function TrackActionItems() {
   };
 
   const statCards: { label: string; num: number; tile: string; icon: React.ReactNode; pill: Pill }[] = [
-    { label: 'Total Action Items', num: stats.total, tile: 'purple', icon: <CalendarDays size={20} />, pill: 'all' },
-    { label: 'Pending', num: stats.pending, tile: 'blue', icon: <Hourglass size={20} />, pill: 'pending' },
+    { label: 'Total Action Items', num: stats.total, tile: 'purple', icon: <ListChecks size={20} />, pill: 'all' },
+    { label: 'Pending', num: stats.pending, tile: 'blue', icon: <Clock size={20} />, pill: 'pending' },
     { label: 'In Progress', num: stats.inprog, tile: 'green', icon: <CheckCircle2 size={20} />, pill: 'in-progress' },
     { label: 'Completed', num: stats.done, tile: 'orange', icon: <Flag size={20} />, pill: 'completed' },
   ];
@@ -146,8 +136,8 @@ function TrackActionItems() {
                 <div className="kpi-label">{c.label}</div>
               </div>
             </div>
-            <div className="kpi-foot">
-              <ChevronRight size={12} />
+            <div className="kpi-foot" style={{ justifyContent: 'flex-end', color: 'var(--faint)', fontSize: 9 }}>
+              live from the shared store
             </div>
           </button>
         ))}
@@ -173,15 +163,6 @@ function TrackActionItems() {
               ))}
             </div>
             <div className="fbar" style={{ marginTop: 10 }}>
-              <div className="inp inp-fixed" style={{ minWidth: 120 }}>
-                <CalendarDays size={13} />
-                <select value={range} onChange={(e) => setRange(e.target.value as RangeKey)}>
-                  <option value="all">All Time</option>
-                  <option value="week">Last Week</option>
-                  <option value="month">Last Month</option>
-                  <option value="quarter">Last 3 Months</option>
-                </select>
-              </div>
               <div className="inp" style={{ flex: '1 1 180px' }}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width={14} height={14}>
                   <circle cx="11" cy="11" r="7" />
