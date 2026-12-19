@@ -3111,6 +3111,21 @@ async function main() {
     `CREATE INDEX IF NOT EXISTS "MeetingInvitation_meetingId_idx" ON "MeetingInvitation"("meetingId")`,
     `CREATE INDEX IF NOT EXISTS "MeetingInvitation_status_idx" ON "MeetingInvitation"("status")`,
     `ALTER TABLE "MeetingActionItem" ADD COLUMN IF NOT EXISTS "progressNotes" TEXT`,
+
+    // ─── Employee-Side Meeting Minutes (additive, 2026-12) ────────────────
+    // Multiple employees can each submit their OWN minutes for the same
+    // meeting, stored as independent rows. Adds the submitting-employee
+    // columns + action-items list, and drops the legacy one-per-meeting
+    // unique index (it only ever guarded the single admin-authored record;
+    // employeeId IS NULL rows keep that meaning). DROP INDEX IF EXISTS is
+    // idempotent and never touches data. Tenant databases get the same
+    // statements from scripts/tenant-schema-sync.js.
+    `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeId" TEXT`,
+    `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "employeeName" TEXT`,
+    `ALTER TABLE "MeetingMinutes" ADD COLUMN IF NOT EXISTS "actionItems" TEXT`,
+    `CREATE INDEX IF NOT EXISTS "MeetingMinutes_employeeId_idx" ON "MeetingMinutes"("employeeId")`,
+    `CREATE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_idx" ON "MeetingMinutes"("meetingId")`,
+    `DROP INDEX IF EXISTS "MeetingMinutes_meetingId_key"`,
   ];
 
   let applied = 0;

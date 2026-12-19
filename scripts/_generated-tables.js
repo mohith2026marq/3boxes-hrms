@@ -3585,16 +3585,20 @@ module.exports = [
   `CREATE TABLE IF NOT EXISTS "MeetingMinutes" (
   "id" TEXT NOT NULL,
   "meetingId" TEXT NOT NULL,
+  "employeeId" TEXT,
+  "employeeName" TEXT,
   "summary" TEXT NOT NULL,
   "keyPoints" TEXT,
   "decisions" TEXT,
+  "actionItems" TEXT,
   "attachments" TEXT,
   "companyId" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "MeetingMinutes_pkey" PRIMARY KEY ("id")
 )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_key" ON "MeetingMinutes"("meetingId")`,
+  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_meetingId_idx" ON "MeetingMinutes"("meetingId")`,
+  `CREATE INDEX IF NOT EXISTS "MeetingMinutes_employeeId_idx" ON "MeetingMinutes"("employeeId")`,
   `CREATE TABLE IF NOT EXISTS "MeetingActionItem" (
   "id" TEXT NOT NULL,
   "title" TEXT NOT NULL,

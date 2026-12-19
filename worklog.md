@@ -6492,3 +6492,83 @@ postgresql://postgres.<ref>:***@aws-1-ap-south-1.pooler.supabase.com:6543/postgr
 ?sslmode=require&connect_timeout=10 — matching the Supabase dashboard's shared
 pooler string with the password percent-encoded. This marker commit re-triggers
 the production deploy so the corrected env takes effect.
+
+## 2026-12-19 — feat: Employee-Login Meetings module updates (dashboard balance, quick-action icons, uniform room grid + View details, employee meeting minutes CRUD)
+
+Employee-Login-only pass on the /my-meetings module. The Admin /meetings module
+keeps its exact design, functionality, APIs and behavior — every employee-only
+refinement lives in a NEW stylesheet scoped under `.meetings-root.my-meetings-root`
+(a wrapper class only the /my-meetings layout adds), so zero rules can reach the
+admin module. The shared meetings.css, shared components and shared design
+atoms are untouched.
+
+1. DASHBOARD BALANCE: the middle row (Upcoming Meetings / Meeting
+   Invitations / Quick Actions) and bottom row now stretch their cards to one
+   common height; empty states fill and center (my-empty) instead of
+   collapsing to a two-line sliver — the hollow gap below the empty sections
+   is gone (all three middle cards measure exactly equal height; verified in
+   browser). Responsive at 1080/860/560 breakpoints.
+2. QUICK ACTIONS: each of the 5 actions is one aligned row — small colored
+   icon tile (the module's own .tile atoms) BESIDE its label with a live count
+   chip. Replaces the previous inverted qa/qa-grid class usage that scattered
+   icons and labels into a broken 2-col grid. Counts: meetings, awaiting
+   invitations, rooms, minutes, open action items.
+3. MEETING ROOMS: all room cards now sit in ONE uniform responsive grid
+   (my-rooms-grid, auto-fill minmax(258px,1fr), grid-auto-rows 1fr) — every
+   card is exactly the same width and height (verified: 281×334 on all four),
+   with a fixed 110px photo, one-line name, aligned meta row, a fixed
+   two-line description area and a footer pinned to the bottom of every card.
+   (The old layout used the 3-pane screen-3col grid, which produced cards of
+   three different widths.)
+4. VIEW BUTTON: the (disabled-for-employees) Schedule toggle is replaced by a
+   View button that opens a read-only room-details modal — photo, name,
+   capacity, location, status, description, Facilities & Features chips and
+   an Availability Information panel (upcoming + recent reservations/meetings).
+   Room add/edit/delete stays admin-only (server-enforced RBAC, untouched).
+5. EXACT DESCRIPTION: the rooms hint bar now reads "Read-only view — rooms
+   and reservations are managed by your administrator. The rooms will be
+   booked automatically when a meeting is scheduled." (exact requested text).
+6. EMPLOYEE MEETING MINUTES (the core feature):
+   - Schema: MeetingMinutes gains employeeId/employeeName/actionItems columns
+     and loses the one-per-meeting unique (additive migration in
+     scripts/schema-sync.js + tenant-schema-sync.js: ADD COLUMN IF NOT EXISTS,
+     CREATE INDEX IF NOT EXISTS, DROP INDEX IF EXISTS — idempotent, data
+     untouched). Multiple employees now store independent submissions for the
+     SAME meeting; employeeId NULL marks the official/admin record.
+   - API: new employee endpoints POST/PATCH/DELETE /api/meetings/my/minutes
+     (+ literal route files). Ownership is enforced server-side on EVERY call:
+     employees may edit/delete ONLY their own submissions (cross-employee
+     PATCH/DELETE -> 403), and may submit ONLY for meetings they attend
+     (participant or organizer; non-participants -> 403). The attachments
+     endpoint now also accepts employee uploads/deletes tied to their OWN
+     minutes record (verified ownership per call). The admin POST /minutes
+     duplicate check is scoped to admin-authored records so employee
+     submissions never block the official minutes and are never overwritten.
+     Submissions are company-scoped to the MEETING's company so the admin
+     state sees every submission for their meetings. mapMinutes returns the
+     author fields to both snapshots.
+   - Employee UI (/my-meetings/minutes): "Add Meeting Minutes" opens a form
+     (Select Meeting, Summary, Key Discussion Points, Decisions Taken, Action
+     Items, Attachments), with edit + delete (confirm) on the employee's OWN
+     rows only; every list row shows whose submission it is + submission date.
+   - Admin visibility (data sharing only): employee submissions appear as
+     separate records on the existing Admin Meeting Minutes page; the list
+     row sub-line and the detail header gain a purely additive
+     "by {employeeName} · submitted {date}" / "Submitted by {name}" label so
+     each submission is identifiable at a glance. No admin logic changed.
+
+LOCAL E2E (scripts/e2e-employee-minutes.cjs against the local PG stack): 26/26
+PASS — multi-employee independent submissions for the same meeting (no
+overwrite), own-only edit/delete (403 cross-employee via direct API),
+non-participant 403, attachment upload/download/delete with per-call ownership
+(403 cross-employee), both snapshots expose author fields, admin official
+create still works (409 only on a second ADMIN record), employee room-create
+403, full cleanup. Browser walkthrough (agent-browser + visual VLM review):
+dashboard equal-height cards + aligned quick-action rows with counts; uniform
+room grid (identical card boxes); View modal complete; minutes add/edit/delete
+UI round-trip. Scoped tsc: zero new errors (26 pre-existing in an untouched
+file, identical at HEAD baseline). ESLint on changed files: same problem
+counts as baseline; new files clean.
+
+Deploy note: build-time schema sync applies the additive migration to the
+production platform + tenant DBs before the new code serves.

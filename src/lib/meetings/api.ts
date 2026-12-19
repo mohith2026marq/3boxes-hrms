@@ -24,19 +24,26 @@ import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
  *   POST   /api/meetings/bookings                  — create room booking (overlap-safe)
  *   PATCH  /api/meetings/bookings/{id}             — update booking (overlap-safe)
  *   DELETE /api/meetings/bookings/{id}             — cancel booking
- *   POST   /api/meetings/minutes                   — create minutes (one per meeting)
+ *   POST   /api/meetings/minutes                   — create the official minutes (one admin record per meeting; employee submissions never block it)
  *   PATCH  /api/meetings/minutes/{id}              — update minutes
  *   DELETE /api/meetings/minutes/{id}              — delete minutes
  *   POST   /api/meetings/action-items              — create action item
  *   PATCH  /api/meetings/action-items/{id}         — update action item
  *   POST   /api/meetings/action-items/{id}/status  — set status
  *   DELETE /api/meetings/action-items/{id}         — delete action item
- *   POST   /api/meetings/attachments               — upload a real file (multipart)
+ *   POST   /api/meetings/attachments               — upload a real file (multipart; employees: only to their own minutes)
  *   GET    /api/meetings/attachments/{id}          — download the stored file
- *   DELETE /api/meetings/attachments/{id}          — delete stored file
+ *   DELETE /api/meetings/attachments/{id}          — delete stored file (employees: only their own minutes files)
  *   POST   /api/meetings/rooms                     — create room (admins)
  *   PATCH  /api/meetings/rooms/{id}                — update room (admins)
  *   DELETE /api/meetings/rooms/{id}                — delete room (admins; upcoming bookings block, past history retires)
+ *
+ *   POST   /api/meetings/my/minutes                — employee: submit OWN minutes for a meeting they attend
+ *   PATCH  /api/meetings/my/minutes/{id}           — employee: edit OWN submission only (server-enforced)
+ *   DELETE /api/meetings/my/minutes/{id}           — employee: delete OWN submission only (server-enforced)
+ *                                                   (multiple employees can submit independently for the
+ *                                                    same meeting; all submissions are shared with the
+ *                                                    Admin Meeting Minutes page through this table)
  */
 
 type Ctx = { params: Promise<{ path?: string[] }> };
@@ -246,9 +253,14 @@ function mapMinutes(m: Record<string, unknown>) {
   return {
     id: m.id as string,
     meetingId: m.meetingId as string,
+    // Employee-Side Meeting Minutes: the submitting employee. null = the
+    // official/admin-authored record (created from the admin module).
+    employeeId: (m.employeeId as string) || null,
+    employeeName: (m.employeeName as string) || null,
     summary: m.summary as string,
     keyPoints: parseJsonArray(m.keyPoints).map(String),
     decisions: parseJsonArray(m.decisions).map(String),
+    actionItems: parseJsonArray(m.actionItems).map(String),
     attachments: parseJsonArray(m.attachments),
     createdAt: m.createdAt ? new Date(m.createdAt as Date).toISOString() : nowIso(),
     updatedAt: m.updatedAt ? new Date(m.updatedAt as Date).toISOString() : nowIso(),
@@ -903,9 +915,16 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       if (!data.meetingId) return bad('meetingId is required.');
       if (!data.summary) return bad('Summary is required.');
       try {
-        const existing = await db.meetingMinutes.findUnique({ where: { meetingId: data.meetingId } });
+        /* One ADMIN-authored (official) minutes record per meeting. Employee
+         * submissions (employeeId set, created via /api/meetings/my/minutes)
+         * are independent rows and never block the official record — and the
+         * official record never overwrites them. */
+        const existing = await db.meetingMinutes.findFirst({
+          where: { meetingId: data.meetingId, employeeId: null },
+          select: { id: true },
+        });
         if (existing) return bad('Minutes already exist for this meeting.', 409);
-        const created = await db.meetingMinutes.create({ data: { ...data, companyId } });
+        const created = await db.meetingMinutes.create({ data: { ...data, employeeId: null, employeeName: null, companyId } });
         return json({ minutes: mapMinutes(created as unknown as Record<string, unknown>) }, 201);
       } catch (e) {
         console.error('[meetings] create minutes error:', e);
@@ -1023,7 +1042,6 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   if (root === 'attachments') {
     /* ---- upload (multipart form: file, meetingId?, minutesId?) ---- */
     if (method === 'POST' && !id) {
-      if (!canWriteMeetings) return bad('Only administrators and managers can upload meeting attachments.', 403);
       try {
         const form = await (request as NextRequest).formData();
         const file = form.get('file');
@@ -1032,6 +1050,19 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         if (file.size > 10 * 1024 * 1024) return bad(`“${file.name}” is larger than the 10 MB limit.`);
         const meetingId = (form.get('meetingId') as string) || null;
         const minutesId = (form.get('minutesId') as string) || null;
+        /* RBAC: admins/managers upload for any meeting/minutes. An employee
+         * may attach a file ONLY to their OWN minutes submission (the record
+         * is stamped employeeId at creation and ownership is re-verified on
+         * every upload — the UI hides nothing the API would not allow). */
+        if (!canWriteMeetings) {
+          if (!minutesId || !myEmployeeId) {
+            return bad('You can only upload attachments to your own minutes submissions.', 403);
+          }
+          const ownMinutes = await db.meetingMinutes.findUnique({ where: { id: minutesId } });
+          if (!ownMinutes || ownMinutes.employeeId !== myEmployeeId) {
+            return bad('You can only upload attachments to your own minutes submissions.', 403);
+          }
+        }
         const buffer = Buffer.from(await file.arrayBuffer());
         const dataUrl = `data:${file.type || 'application/octet-stream'};base64,${buffer.toString('base64')}`;
         if (dataUrl.length > 14 * 1024 * 1024) return bad('File too large — max 10MB.', 413);
@@ -1112,8 +1143,19 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
 
     /* ---- delete ---- */
     if (method === 'DELETE' && id) {
-      if (!canWriteMeetings) return bad('Only administrators and managers can delete attachments.', 403);
       try {
+        /* RBAC: admins/managers delete any stored file. An employee may
+         * delete only a file attached to their OWN minutes submission. */
+        if (!canWriteMeetings) {
+          if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+          const rec = await db.meetingAttachment.findUnique({ where: { id } });
+          let ownMinutes = false;
+          if (rec?.minutesId) {
+            const mins = await db.meetingMinutes.findUnique({ where: { id: rec.minutesId } });
+            ownMinutes = Boolean(mins && mins.employeeId === myEmployeeId);
+          }
+          if (!ownMinutes) return bad('You can only delete attachments of your own minutes submissions.', 403);
+        }
         await db.meetingAttachment.delete({ where: { id } });
         return json({ ok: true });
       } catch (e) {
@@ -1411,6 +1453,119 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       } catch (e) {
         console.error('[meetings] respond invitation error:', e);
         return bad('Could not save your response.', 500);
+      }
+    }
+
+    /* ══════════════ Employee-Side Meeting Minutes (/api/meetings/my/minutes) ══════════════
+     * Any employee may submit their OWN minutes for a meeting they are
+     * authorized to access (participant or organizer). Each submission is an
+     * independent row stamped with Employee ID + Name + submission date; no
+     * employee can ever modify or delete another employee's submission — the
+     * ownership checks below run on EVERY call, so hiding buttons in the
+     * frontend is never the only guard. All submissions are shared with the
+     * Admin Meeting Minutes page through the same MeetingMinutes table the
+     * admin state snapshot already reads (data-sharing only; no admin UI
+     * logic is changed). */
+
+    /* Shared payload parser for the employee minutes write endpoints. */
+    const minutesInput = (i: Record<string, unknown>) => ({
+      summary: String(i.summary ?? '').trim(),
+      keyPoints: JSON.stringify((Array.isArray(i.keyPoints) ? i.keyPoints : []).map((k) => String(k).trim()).filter(Boolean)),
+      decisions: JSON.stringify((Array.isArray(i.decisions) ? i.decisions : []).map((d) => String(d).trim()).filter(Boolean)),
+      actionItems: JSON.stringify((Array.isArray(i.actionItems) ? i.actionItems : []).map((a) => String(a).trim()).filter(Boolean)),
+      attachments: JSON.stringify(Array.isArray(i.attachments) ? i.attachments : []),
+    });
+
+    /* The submitting employee's display name (fallback to the account email). */
+    const myDisplayName =
+      me
+        ? `${(me.firstName ?? '') as string} ${(me.lastName ?? '') as string}`.trim() || email
+        : email || 'Employee';
+
+    /* ---- POST my/minutes: submit MY OWN minutes for a meeting I attend ---- */
+    if (method === 'POST' && rest[0] === 'minutes' && !itemId) {
+      const meetingId = String(input.meetingId ?? '');
+      const data = minutesInput(input);
+      if (!meetingId) return bad('meetingId is required.');
+      if (!data.summary) return bad('A meeting summary is required.');
+      if (data.summary.length > 20000) return bad('The summary is too long (max 20,000 characters).');
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const meeting = await db.meeting.findUnique({ where: { id: meetingId } });
+        if (!meeting) return bad('Meeting not found.', 404);
+        const pids = parseJsonArray(meeting.participants).map(String);
+        const authorized = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
+        if (!authorized) return bad('You can only submit minutes for meetings you attend.', 403);
+        const created = await db.meetingMinutes.create({
+          data: {
+            meetingId,
+            employeeId: myEmployeeId,
+            employeeName: myDisplayName,
+            summary: data.summary,
+            keyPoints: data.keyPoints,
+            decisions: data.decisions,
+            actionItems: data.actionItems,
+            attachments: data.attachments,
+            /* Company isolation follows the MEETING the minutes belong to —
+             * the submission must be visible wherever that meeting (and its
+             * admin scope) is visible, not only inside the submitter's own
+             * company. */
+            companyId: (meeting.companyId as string) || companyId || null,
+          },
+        });
+        return json({ minutes: mapMinutes(created as unknown as Record<string, unknown>) }, 201);
+      } catch (e) {
+        console.error('[meetings] my create minutes error:', e);
+        return bad('Could not save your minutes.', 500);
+      }
+    }
+
+    /* ---- PATCH my/minutes/{id}: edit MY OWN submission only ---- */
+    if (method === 'PATCH' && rest[0] === 'minutes' && itemId) {
+      const data = minutesInput(input);
+      if (!data.summary) return bad('A meeting summary is required.');
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
+        if (!existing) return bad('Minutes not found.', 404);
+        if (existing.employeeId !== myEmployeeId) {
+          return bad('You can only edit your own minutes submissions.', 403);
+        }
+        const updated = await db.meetingMinutes.update({
+          where: { id: itemId },
+          data: {
+            summary: data.summary,
+            keyPoints: data.keyPoints,
+            decisions: data.decisions,
+            actionItems: data.actionItems,
+            attachments: data.attachments,
+          },
+        });
+        return json({ minutes: mapMinutes(updated as unknown as Record<string, unknown>) });
+      } catch (e) {
+        console.error('[meetings] my update minutes error:', e);
+        return bad('Could not update your minutes.', 500);
+      }
+    }
+
+    /* ---- DELETE my/minutes/{id}: delete MY OWN submission only ---- */
+    if (method === 'DELETE' && rest[0] === 'minutes' && itemId) {
+      if (!myEmployeeId) return bad('No employee record is associated with this account.', 403);
+      try {
+        const existing = await db.meetingMinutes.findUnique({ where: { id: itemId } });
+        if (!existing) return bad('Minutes not found.', 404);
+        if (existing.employeeId !== myEmployeeId) {
+          return bad('You can only delete your own minutes submissions.', 403);
+        }
+        await db.$transaction(async (tx) => {
+          /* Stored files uploaded for this submission go with it. */
+          await tx.meetingAttachment.deleteMany({ where: { minutesId: itemId } });
+          await tx.meetingMinutes.delete({ where: { id: itemId } });
+        });
+        return json({ ok: true });
+      } catch (e) {
+        console.error('[meetings] my delete minutes error:', e);
+        return bad('Could not delete your minutes.', 500);
       }
     }
 

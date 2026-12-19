@@ -146,6 +146,11 @@ function MeetingMinutes() {
                 <div className="lr-title">{meet.title}</div>
                 <div className="lr-sub">
                   {fmtDate(meet.date)} · {fmtRange(meet.startTime, meet.endTime)}
+                  {/* Employee submissions (Employee-Side Meeting Minutes) —
+                      purely additive data visibility: the submitting employee
+                      and the submission date, so each independent submission
+                      under this meeting is distinguishable at a glance. */}
+                  {min.employeeId && ` · by ${min.employeeName || 'employee'} · submitted ${fmtDate(min.createdAt.slice(0, 10))}`}
                 </div>
               </div>
               {meet.status === 'completed' && (
@@ -185,6 +190,15 @@ function MeetingMinutes() {
                 <span className="bdg green">
                   <CheckCircle2 size={9} /> Meeting Completed
                 </span>
+                {/* Employee submission chip (additive data visibility): marks
+                    WHICH employee's minutes record is open when a meeting
+                    carries several independent submissions. Official
+                    (admin-authored) records show no chip. */}
+                {selected.min.employeeId && (
+                  <span className="bdg blue" style={{ flex: 'none' }}>
+                    Submitted by {selected.min.employeeName || 'employee'}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 16, marginTop: 12, borderBottom: '1px solid #f0f3f8' }}>
                 {(

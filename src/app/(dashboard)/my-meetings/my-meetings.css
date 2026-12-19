@@ -1,0 +1,201 @@
+/* =========================================================================
+ * 3Boxes HRMS — Employee-Side Meetings · employee-only layout refinements
+ * -------------------------------------------------------------------------
+ * Every rule is scoped under `.meetings-root.my-meetings-root` (the wrapper
+ * class only the /my-meetings layout adds), so NOTHING here can reach the
+ * Admin Meetings module (/meetings) — the shared design system in
+ * meetings.css stays byte-for-byte identical for admin.
+ *
+ * Contents:
+ *   1. Dashboard balance — equal-height cards so short/empty sections
+ *      (Upcoming Meetings, Meeting Invitations) no longer leave a hollow
+ *      gap; empty states fill and center instead of collapsing.
+ *   2. Quick Actions — tidy icon-beside-label rows (icon tile + label +
+ *      count), replacing the misaligned grid layout.
+ *   3. Meeting Rooms — a uniform, responsive, equal-size room-card grid.
+ *   4. Meeting Minutes — employee submission form styles (fields, dynamic
+ *      key-point/decision/action-item rows, attachments picker).
+ * ======================================================================= */
+
+/* ═══════════════ 1. DASHBOARD BALANCE (equal-height sections) ═══════════════ */
+
+/* Rows stretch their cards to one common height — no dead whitespace under
+ * short sections; the layout reads balanced whether data exists or not. */
+.meetings-root.my-meetings-root .row-mid,
+.meetings-root.my-meetings-root .row-bottom{align-items:stretch}
+
+/* Cards become column-flex so their content can flex and the empty state
+ * can center inside the remaining height. */
+.meetings-root.my-meetings-root .row-mid > .card,
+.meetings-root.my-meetings-root .row-bottom > .card{display:flex;flex-direction:column}
+
+/* Content area of a dashboard card grows to fill; used by the list/empty
+ * region so rows stack from the top and empties center. */
+.meetings-root.my-meetings-root .my-fill{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+
+/* A centered, height-filling empty state — keeps an empty card looking
+ * intentional and properly sized instead of a two-line sliver. */
+.meetings-root.my-meetings-root .my-empty{
+  flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:4px;min-height:150px;padding:22px 18px;text-align:center;
+  color:var(--muted);font-size:11.5px;
+}
+.meetings-root.my-meetings-root .my-empty .my-empty-ico{
+  width:34px;height:34px;border-radius:10px;background:var(--blue-soft);
+  display:flex;align-items:center;justify-content:center;margin-bottom:4px;
+}
+.meetings-root.my-meetings-root .my-empty .my-empty-ico svg{width:16px;height:16px;stroke:var(--blue)}
+
+/* ═══════════════ 2. QUICK ACTIONS (icon beside label) ═══════════════ */
+
+.meetings-root.my-meetings-root .my-qa-list{display:flex;flex-direction:column;gap:7px;padding:11px 12px 12px;flex:1 1 auto}
+
+/* One row = icon tile + label beside it + count — evenly aligned. */
+.meetings-root.my-meetings-root .my-qa-row{
+  display:flex;align-items:center;gap:10px;width:100%;
+  border:1px solid var(--border);border-radius:10px;background:#fff;
+  padding:7px 10px;cursor:pointer;text-align:left;
+  transition:border-color .15s,box-shadow .15s,transform .12s;
+}
+.meetings-root.my-meetings-root .my-qa-row:hover{border-color:var(--blue);box-shadow:var(--shadow);transform:translateY(-1px)}
+.meetings-root.my-meetings-root .my-qa-row:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+
+/* Icon tile — the SAME .tile.* atoms the module already uses, so the
+ * colors/pill style stay identical to the existing design language. */
+.meetings-root.my-meetings-root .my-qa-row .tile{width:28px;height:28px;border-radius:8px}
+.meetings-root.my-meetings-root .my-qa-row .tile svg{width:14px;height:14px}
+
+.meetings-root.my-meetings-root .my-qa-row .my-qa-txt{flex:1;min-width:0;font-size:11px;font-weight:700;color:var(--ink);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meetings-root.my-meetings-root .my-qa-row .my-qa-cnt{flex:none;font-size:9.5px;font-weight:600;font-style:italic;color:var(--faint)}
+.meetings-root.my-meetings-root .my-qa-row .my-qa-cnt b{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:17px;height:17px;padding:0 5px;border-radius:9px;
+  background:var(--blue-tile);color:var(--blue);font-style:normal;font-size:9.5px;font-weight:800;
+}
+
+.meetings-root.my-meetings-root .my-qa-note{padding:9px 12px 11px;font-size:9.5px;color:var(--faint);border-top:1px solid #f0f3f8}
+
+/* ═══════════════ 3. MEETING ROOMS (uniform card grid) ═══════════════ */
+
+/* One uniform responsive grid: equal column widths, equal row heights —
+ * every room card is exactly the same size at any screen width. */
+.meetings-root.my-meetings-root .my-rooms-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(258px,1fr));
+  grid-auto-rows:1fr;
+  gap:12px;
+  align-items:stretch;
+}
+
+/* Room card: column-flex so name/meta/description/facilities stack and the
+ * reservation row pins to the bottom on every card alike. */
+.meetings-root.my-meetings-root .my-rooms-grid .card{display:flex;flex-direction:column}
+.meetings-root.my-meetings-root .my-room-body{display:flex;flex-direction:column;flex:1 1 auto;padding:2px 11px 12px;min-height:0}
+
+/* Photo: identical on every card (fixed height + cover). */
+.meetings-root.my-meetings-root .my-room-photo{padding:10px 11px 8px}
+.meetings-root.my-meetings-root .my-room-photo .ph{
+  border-radius:10px;display:block;width:100%;height:110px;object-fit:cover;background:var(--blue-soft);
+}
+
+/* Text blocks align across cards: one-line name, one-line meta, a
+ * fixed-height two-line description area, then the facility chips. */
+.meetings-root.my-meetings-root .my-room-name{
+  font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:7px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;
+}
+.meetings-root.my-meetings-root .my-room-desc{
+  font-size:10.5px;color:var(--muted);margin:7px 0 0;line-height:1.45;
+  min-height:30px; /* two lines on every card, regardless of text length */
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.meetings-root.my-meetings-root .my-room-foot{margin-top:auto;display:flex;align-items:center;gap:7px;padding-top:10px}
+.meetings-root.my-meetings-root .my-rooms-empty{grid-column:1 / -1}
+
+/* Room details modal (read-only). */
+.meetings-root.my-meetings-root .my-room-detail-photo{border-radius:10px;display:block;width:100%;height:150px;object-fit:cover;background:var(--blue-soft)}
+.meetings-root.my-meetings-root .my-room-detail-grid{display:grid;grid-template-columns:96px 1fr;gap:7px 12px;font-size:11px;align-items:start}
+.meetings-root.my-meetings-root .my-room-detail-grid dt{color:var(--faint);font-weight:700;font-size:9.5px;letter-spacing:.04em;text-transform:uppercase;padding-top:1px}
+.meetings-root.my-meetings-root .my-room-detail-grid dd{margin:0;color:var(--ink);display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+
+/* ═══════════════ 4. MEETING MINUTES (employee submissions) ═══════════════ */
+
+/* Author strip on a minutes row: whose submission it is. */
+.meetings-root.my-meetings-root .my-min-author{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;color:var(--faint);font-weight:600}
+.meetings-root.my-meetings-root .my-min-author svg{width:10px;height:10px;stroke:var(--faint)}
+
+/* Add-button strip on the minutes page. */
+.meetings-root.my-meetings-root .my-min-addbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+
+/* Submission form. */
+.meetings-root.my-meetings-root .my-form{display:flex;flex-direction:column;gap:11px;padding:2px 2px 4px}
+.meetings-root.my-meetings-root .my-field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.meetings-root.my-meetings-root .my-field > label{font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.meetings-root.my-meetings-root .my-field .req{color:var(--red)}
+
+/* Dynamic one-line list rows (key points / decisions / action items). */
+.meetings-root.my-meetings-root .my-list-rows{display:flex;flex-direction:column;gap:6px}
+.meetings-root.my-meetings-root .my-list-row{display:flex;align-items:center;gap:6px}
+.meetings-root.my-meetings-root .my-list-row .inp{flex:1}
+.meetings-root.my-meetings-root .my-list-row .my-row-n{
+  flex:none;width:17px;height:17px;border-radius:6px;background:var(--blue-tile);color:var(--blue);
+  font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;
+}
+.meetings-root.my-meetings-root .my-list-row .my-row-x{
+  flex:none;width:26px;height:26px;border-radius:8px;border:1px solid var(--border);background:#fff;
+  color:var(--faint);cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+.meetings-root.my-meetings-root .my-list-row .my-row-x:hover{color:var(--red);border-color:#fecaca;background:#fef2f2}
+.meetings-root.my-meetings-root .my-list-row .my-row-x svg{width:12px;height:12px}
+.meetings-root.my-meetings-root .my-add-line{
+  border:none;border-radius:9px;background:var(--blue-soft);color:var(--blue);
+  font-size:10.5px;font-weight:700;padding:6px 11px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;width:fit-content;
+}
+.meetings-root.my-meetings-root .my-add-line:hover{background:var(--blue-tile)}
+.meetings-root.my-meetings-root .my-add-line svg{width:11px;height:11px;stroke:var(--blue)}
+
+/* Attachment chips + picker. */
+.meetings-root.my-meetings-root .my-att-list{display:flex;flex-direction:column;gap:5px}
+.meetings-root.my-meetings-root .my-att{
+  display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;
+  padding:6px 9px;background:#fff;font-size:10.5px;
+}
+.meetings-root.my-meetings-root .my-att .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--ink)}
+.meetings-root.my-meetings-root .my-att .sz{flex:none;color:var(--faint);font-size:9.5px}
+.meetings-root.my-meetings-root .my-att .rm{
+  flex:none;width:22px;height:22px;border-radius:7px;border:1px solid var(--border);background:#fff;
+  color:var(--faint);cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+.meetings-root.my-meetings-root .my-att .rm:hover{color:var(--red);border-color:#fecaca}
+.meetings-root.my-meetings-root .my-att .rm svg{width:11px;height:11px}
+.meetings-root.my-meetings-root .my-att .dl{
+  flex:none;width:22px;height:22px;border-radius:7px;border:1px solid #c9dcfb;background:#fff;
+  color:var(--blue);cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+.meetings-root.my-meetings-root .my-att .dl:hover{background:var(--blue-soft)}
+.meetings-root.my-meetings-root .my-att .dl svg{width:11px;height:11px;stroke:var(--blue)}
+.meetings-root.my-meetings-root .my-att-add{
+  border:1px dashed #c9dcfb;border-radius:9px;background:var(--blue-soft);color:var(--blue);
+  font-size:10.5px;font-weight:700;padding:7px 11px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;width:fit-content;
+}
+.meetings-root.my-meetings-root .my-att-add:hover{background:var(--blue-tile)}
+.meetings-root.my-meetings-root .my-att-add svg{width:11px;height:11px;stroke:var(--blue)}
+.meetings-root.my-meetings-root .my-att-add input[type='file']{display:none}
+
+/* ═══════════════ RESPONSIVE ═══════════════ */
+
+@media (max-width:1080px){
+  /* 2 data cards + quick actions wrap onto two rows — keep stretching. */
+  .meetings-root.my-meetings-root .row-mid{grid-template-columns:1fr 1fr}
+  .meetings-root.my-meetings-root .my-rooms-grid{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+}
+@media (max-width:860px){
+  .meetings-root.my-meetings-root .row-mid{grid-template-columns:1fr}
+  .meetings-root.my-meetings-root .row-bottom{grid-template-columns:1fr}
+}
+@media (max-width:560px){
+  .meetings-root.my-meetings-root .my-rooms-grid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+  .meetings-root.my-meetings-root .my-qa-row .my-qa-txt{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+}

@@ -8783,16 +8783,25 @@ model RoomBooking {
 model MeetingMinutes {
   id          String   @id @default(cuid())
   meetingId   String
+  // Employee-Side Meeting Minutes: the submitting employee. NULL = the
+  // official/admin-authored minutes record (created from the admin module).
+  // Multiple employees can submit their own minutes for the SAME meeting —
+  // each submission is an independent row (the one-per-meeting unique was
+  // removed for that; see scripts/schema-sync.js for the additive migration).
+  employeeId  String?
+  employeeName String?
   summary     String
   keyPoints   String?  // JSON array of strings
   decisions   String?  // JSON array of strings
+  actionItems String?  // JSON array of strings (employee submissions)
   attachments String?  // JSON array of attachment metadata
   companyId   String?
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  @@unique([meetingId])
+  @@index([meetingId])
+  @@index([employeeId])
 }
 
 model MeetingActionItem {

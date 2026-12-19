@@ -106,9 +106,16 @@ export interface RoomBooking {
 export interface Minutes {
   id: ID;
   meetingId: ID;
+  /* Employee-Side Meeting Minutes: the submitting employee. null/absent =
+   * the official/admin-authored record. Multiple employees can each have
+   * their own independent submission for the same meeting. */
+  employeeId?: ID | null;
+  employeeName?: string | null;
   summary: string;
   keyPoints: string[];
   decisions: string[];
+  /** Action items captured inside a submission (employee-side). */
+  actionItems?: string[];
   attachments: Attachment[];
   createdAt: string;
   updatedAt: string;
@@ -186,6 +193,7 @@ export interface MinutesInput {
   summary: string;
   keyPoints: string[];
   decisions: string[];
+  actionItems?: string[];
   attachments: Attachment[];
 }
 

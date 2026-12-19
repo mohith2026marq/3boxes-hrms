@@ -33,8 +33,16 @@ export default function UpcomingMeetings({ onOpenMeeting }: { onOpenMeeting: (m:
           View All <ChevronRight size={10} />
         </button>
       </div>
-      {list.length === 0 && <div className="empty">No upcoming meetings — you are all caught up!</div>}
-      {list.map((m) => {
+      <div className="my-fill">
+        {list.length === 0 && (
+          <div className="my-empty">
+            <span className="my-empty-ico">
+              <CalendarDays size={16} />
+            </span>
+            No upcoming meetings — you are all caught up!
+          </div>
+        )}
+        {list.map((m) => {
         const room = (db.rooms || []).find((r) => r.id === m.roomId);
         const myInvitation = invByMeeting.get(m.id);
         return (
@@ -84,7 +92,8 @@ export default function UpcomingMeetings({ onOpenMeeting }: { onOpenMeeting: (m:
             )}
           </div>
         );
-      })}
+        })}
+      </div>
     </div>
   );
 }

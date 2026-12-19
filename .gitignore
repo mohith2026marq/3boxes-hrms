@@ -57,3 +57,4 @@ dev.log
 pgd.log
 dev-watchdog.log
 download/
+.local-stack/

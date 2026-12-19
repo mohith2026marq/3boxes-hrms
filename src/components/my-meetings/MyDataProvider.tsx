@@ -12,11 +12,18 @@
  *   • setMyActionStatus  — pending / in-progress / completed on MY items
  *   • addProgressNote    — append a progress note to MY item
  *   • getAttachmentBlob  — download an attachment of a meeting I attend
- * All writes go through /api/meetings/my/* endpoints, which enforce
+ *   • createMyMinutes   — submit MY OWN minutes for a meeting I attend
+ *   • updateMyMinutes   — edit MY OWN minutes submission
+ *   • deleteMyMinutes   — delete MY OWN minutes submission
+ *   • uploadMinutesAttachment / deleteMinutesAttachment — manage the files
+ *     attached to MY OWN minutes submission
+ * All writes go through /api/meetings/my/* endpoints (and the shared
+ * /api/meetings/attachments endpoint with a minutesId), which enforce
  * per-record ownership server-side (RBAC is NOT just UI hiding).
  * ======================================================================= */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getAuthHeaders } from '@/lib/token-storage';
+import { serverStore } from '@/lib/meetings/server-store';
 import { browserNow, shiftNow, type NowParts } from '@/lib/meetings/status';
 import type { Meeting, Room, RoomBooking, Minutes, ActionItem, ActionStatus, Employee, Attachment } from '@/lib/meetings/types';
 
@@ -65,6 +72,16 @@ export interface Toast {
   kind: 'success' | 'error' | 'info';
 }
 
+/** Input for an employee's own minutes submission (Employee-Side Meetings). */
+export interface MyMinutesInput {
+  meetingId: string;
+  summary: string;
+  keyPoints: string[];
+  decisions: string[];
+  actionItems?: string[];
+  attachments: Attachment[];
+}
+
 interface Ctx {
   db: MyState | null;
   loading: boolean;
@@ -79,6 +96,11 @@ interface Ctx {
     setMyActionStatus: (id: string, status: ActionStatus) => Promise<MyActionItem | undefined>;
     addProgressNote: (id: string, note: string) => Promise<MyActionItem | undefined>;
     getAttachmentBlob: (att: Attachment) => Promise<Blob>;
+    createMyMinutes: (input: MyMinutesInput) => Promise<Minutes | undefined>;
+    updateMyMinutes: (id: string, input: MyMinutesInput) => Promise<Minutes | undefined>;
+    deleteMyMinutes: (id: string) => Promise<boolean | undefined>;
+    uploadMinutesAttachment: (file: File, minutesId: string, meetingId?: string) => Promise<Attachment | undefined>;
+    deleteMinutesAttachment: (att: Attachment) => Promise<boolean | undefined>;
   };
 }
 
@@ -102,8 +124,13 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-function send<T>(path: string, body: unknown): Promise<T> {
+async function send<T>(path: string, body: unknown): Promise<T> {
   return api<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+/** PATCH with a JSON body (edit my own minutes submission). */
+function patch<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 }
 
 export function MyDataProvider({ children }: { children: React.ReactNode }) {
@@ -214,6 +241,53 @@ export function MyDataProvider({ children }: { children: React.ReactNode }) {
         if (!res.ok) throw new Error('Could not download the attachment.');
         return await res.blob();
       },
+
+      /* ── Employee-Side Meeting Minutes (own submissions only) ── */
+
+      createMyMinutes: (input) =>
+        wrap(async () => {
+          const res = await send<{ minutes: Minutes }>('minutes', input);
+          return res.minutes;
+        }, 'Your minutes were submitted'),
+
+      updateMyMinutes: (id, input) =>
+        wrap(async () => {
+          const res = await patch<{ minutes: Minutes }>(`minutes/${id}`, input);
+          return res.minutes;
+        }, 'Your minutes were updated'),
+
+      deleteMyMinutes: (id) =>
+        wrap(async () => {
+          await api<{ ok: boolean }>(`minutes/${id}`, { method: 'DELETE' });
+          return true;
+        }, 'Your minutes were deleted'),
+
+      /* File upload for MY OWN minutes — the server only accepts it with a
+       * minutesId the caller owns (POST /api/meetings/attachments). */
+      uploadMinutesAttachment: (file, minutesId, meetingId) =>
+        wrap(async () => {
+          return await serverStore.uploadAttachment(file, { minutesId, meetingId });
+        }, `“${file.name}” attached`),
+
+      deleteMinutesAttachment: (att) =>
+        wrap(async () => {
+          if (!att.id) throw new Error('This attachment cannot be deleted here.');
+          const res = await fetch(`/api/meetings/attachments/${att.id}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders(),
+          });
+          if (!res.ok) {
+            let message = `Could not remove the attachment (HTTP ${res.status}).`;
+            try {
+              const data = (await res.json()) as { error?: string };
+              if (data?.error) message = data.error;
+            } catch {
+              /* non-JSON error body */
+            }
+            throw new Error(message);
+          }
+          return true;
+        }, 'Attachment removed'),
     };
   }, [wrap]);
 

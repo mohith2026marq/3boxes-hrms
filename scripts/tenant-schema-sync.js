@@ -434,6 +434,13 @@ const EXTRA_STATEMENTS = [
     CONSTRAINT "OnboardingDocumentVersion_pkey" PRIMARY KEY ("id")
   )`,
   `CREATE INDEX IF NOT EXISTS "OnboardingDocumentVersion_doc_idx" ON "OnboardingDocumentVersion"("onboardingDocumentId")`,
+
+  // ─── Employee-Side Meeting Minutes (tenant DBs) ───
+  // Multiple employees each submit their own minutes for the same meeting
+  // (independent rows). The model columns/indexes come from the Prisma
+  // schema above; this drop removes the legacy one-per-meeting unique index
+  // so a meeting can carry many submissions. Idempotent, data untouched.
+  `DROP INDEX IF EXISTS "MeetingMinutes_meetingId_key"`,
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────

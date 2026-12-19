@@ -37,19 +37,28 @@ function PendingActionsCard() {
           Manage <ChevronRight size={10} />
         </button>
       </div>
-      {open.length === 0 && <div className="empty">Nothing pending — great job!</div>}
-      {open.map((a) => (
-        <div className="list-row" key={a.id} style={{ cursor: 'pointer' }} onClick={() => router.push('/my-meetings/actions')}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="meet-title" style={{ fontSize: 11 }}>{a.title}</div>
-            <div className="t-sub">Due {a.dueDate}{isOverdue(a.dueDate, a.status) ? ' · overdue' : ''}</div>
+      <div className="my-fill">
+        {open.length === 0 && (
+          <div className="my-empty">
+            <span className="my-empty-ico">
+              <ListChecks size={16} />
+            </span>
+            Nothing pending — great job!
           </div>
-          <div style={{ display: 'flex', gap: 4, flex: 'none' }}>
-            <PriorityBadge p={a.priority} />
-            <StatusBadge s={a.status} />
+        )}
+        {open.map((a) => (
+          <div className="list-row" key={a.id} style={{ cursor: 'pointer' }} onClick={() => router.push('/my-meetings/actions')}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="meet-title" style={{ fontSize: 11 }}>{a.title}</div>
+              <div className="t-sub">Due {a.dueDate}{isOverdue(a.dueDate, a.status) ? ' · overdue' : ''}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 4, flex: 'none' }}>
+              <PriorityBadge p={a.priority} />
+              <StatusBadge s={a.status} />
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
       <div style={{ display: 'none' }}>{now.date}</div>
     </div>
   );

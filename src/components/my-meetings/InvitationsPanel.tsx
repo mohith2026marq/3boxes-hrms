@@ -33,10 +33,16 @@ export default function InvitationsPanel() {
         <span className="spacer" />
         {pending.length > 0 && <span className="bdg amber">{pending.length} awaiting reply</span>}
       </div>
-      {pending.length === 0 && (
-        <div className="empty">No invitations awaiting your response — you are all caught up.</div>
-      )}
-      {pending.slice(0, 4).map(({ invitation, meeting }) => (
+      <div className="my-fill">
+        {pending.length === 0 && (
+          <div className="my-empty">
+            <span className="my-empty-ico">
+              <CalendarPlus size={16} />
+            </span>
+            No invitations awaiting your response — you are all caught up.
+          </div>
+        )}
+        {pending.slice(0, 4).map(({ invitation, meeting }) => (
         <div className="meet-row" key={invitation.id} style={{ cursor: 'default' }}>
           <div className="date-badge">
             <b>{fmtDateShort(meeting!.date).split(' ')[0].toUpperCase()}</b>
@@ -64,6 +70,7 @@ export default function InvitationsPanel() {
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }
