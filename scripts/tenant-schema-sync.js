@@ -236,21 +236,49 @@ function indexName(model, fields, unique) {
 // Per-database additive sync
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function syncOneDatabase(label, connectionString, models, log) {
+/** Extract the `?schema=...` parameter from a connection URL. Supabase
+ * schema-per-tenant registry strings carry it; legacy database-per-tenant
+ * strings do not (null → sync the connection's default `public` schema). */
+function extractSchemaParam(cs) {
+  const m = /[?&]schema=([^&\s]+)/.exec(String(cs));
+  return m ? { schema: decodeURIComponent(m[1]) } : { schema: null };
+}
+
+/** Qualify a statement's table/index references with the tenant schema.
+ * The shapes in EXTRA_STATEMENTS are CREATE TABLE / ALTER TABLE / (UNIQUE)
+ * INDEX ... ON / DROP INDEX — each with one quoted identifier right after the
+ * keyword. Column names inside CREATE TABLE bodies are never touched (they
+ * never directly follow those keywords). */
+function qualifyStatement(stmt, schema) {
+  if (!schema) return stmt;
+  return stmt
+    .replace(/(CREATE TABLE IF NOT EXISTS) "([A-Za-z0-9_]+)"/g, (_, kw, t) => `${kw} "${schema}"."${t}"`)
+    .replace(/(ALTER TABLE) "([A-Za-z0-9_]+)"/g, (_, kw, t) => `${kw} "${schema}"."${t}"`)
+    .replace(/(\n?\sON) "([A-Za-z0-9_]+)"/g, (_, kw, t) => `${kw} "${schema}"."${t}"`)
+    .replace(/(DROP INDEX IF EXISTS) "([A-Za-z0-9_]+)"/g, (_, kw, t) => `${kw} "${schema}"."${t}"`);
+}
+
+async function syncOneDatabase(label, connectionString, models, log, schema = null) {
   const sql = makeSqlClient(connectionString);
   const masked = String(connectionString).replace(/\/\/([^:]+):[^@]+@/, '//***:***@');
-  log(`  connecting: ${masked.substring(0, 75)}`);
+  log(`  connecting: ${masked.substring(0, 75)}${schema ? ` (schema: ${schema})` : ''}`);
+
+  /* Schema-per-tenant databases: every DDL statement below must be
+   * schema-qualified — the connection's own search_path (public for the
+   * platform URL) is the WRONG schema for these tenants. */
+  const q = (name) => (schema ? `"${schema}"."${name}"` : `"${name}"`);
+  const schemaFilter = schema || 'public';
 
   const existing = await sql`
     SELECT table_name, column_name FROM information_schema.columns
-    WHERE table_schema = 'public' ORDER BY table_name, ordinal_position`;
+    WHERE table_schema = ${schemaFilter} ORDER BY table_name, ordinal_position`;
   const dbTables = new Map();
   for (const r of existing) {
     if (!dbTables.has(r.table_name)) dbTables.set(r.table_name, new Set());
     dbTables.get(r.table_name).add(r.column_name);
   }
   const dbIndexes = new Set(
-    (await sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`).map(r => r.indexname),
+    (await sql`SELECT indexname FROM pg_indexes WHERE schemaname = ${schemaFilter}`).map(r => r.indexname),
   );
 
   let created = 0, added = 0, idxAdded = 0, extraAdded = 0;
@@ -273,7 +301,7 @@ async function syncOneDatabase(label, connectionString, models, log) {
         colDefs.push(`PRIMARY KEY("${model.pkColumn}")`);
       }
       try {
-        await sql.query(`CREATE TABLE IF NOT EXISTS "${model.tableName}" (\n  ${colDefs.join(',\n  ')}\n)`);
+        await sql.query(`CREATE TABLE IF NOT EXISTS ${q(model.tableName)} (\n  ${colDefs.join(',\n  ')}\n)`);
         created++;
         dbTables.set(model.tableName, new Set(model.columns.map(c => c.colName)));
       } catch (e) {
@@ -286,15 +314,15 @@ async function syncOneDatabase(label, connectionString, models, log) {
     const missingCols = model.columns.filter(c => !cols.has(c.colName));
     // Only pay for a COUNT query when we actually need to backfill a NOT NULL column
     const hasRows = missingCols.some(c => c.required && !c.defSql)
-      ? (await sql.query(`SELECT COUNT(*)::int AS c FROM "${model.tableName}"`))[0].c > 0
+      ? (await sql.query(`SELECT COUNT(*)::int AS c FROM ${q(model.tableName)}`))[0].c > 0
       : false;
 
     for (const col of missingCols) {
       try {
-        await sql.query(`ALTER TABLE "${model.tableName}" ADD COLUMN IF NOT EXISTS ${buildColumnSql(col, hasRows)}`);
+        await sql.query(`ALTER TABLE ${q(model.tableName)} ADD COLUMN IF NOT EXISTS ${buildColumnSql(col, hasRows)}`);
         // backfilled NOT NULL columns must not keep their backfill default
         if (col.required && !col.defSql && hasRows) {
-          await sql.query(`ALTER TABLE "${model.tableName}" ALTER COLUMN "${col.colName}" DROP DEFAULT`);
+          await sql.query(`ALTER TABLE ${q(model.tableName)} ALTER COLUMN "${col.colName}" DROP DEFAULT`);
         }
         cols.add(col.colName);
         added++;
@@ -310,7 +338,7 @@ async function syncOneDatabase(label, connectionString, models, log) {
       if (dbIndexes.has(name)) continue;
       const colList = fields.map(f => `"${f}"`).join(', ');
       try {
-        await sql.query(`CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON "${model.tableName}" (${colList})`);
+        await sql.query(`CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON ${q(model.tableName)} (${colList})`);
         idxAdded++;
       } catch (e) {
         log(`  WARN index ${name}: ${e.message}`.substring(0, 160));
@@ -324,7 +352,7 @@ async function syncOneDatabase(label, connectionString, models, log) {
   // INSERT cannot create duplicates.
   for (const stmt of EXTRA_STATEMENTS) {
     try {
-      await sql.query(stmt);
+      await sql.query(qualifyStatement(stmt, schema));
       extraAdded++;
     } catch (e) {
       log(`  WARN extra statement: ${e.message}`.substring(0, 160));
@@ -507,7 +535,21 @@ async function main() {
       continue;
     }
     try {
-      await syncOneDatabase(t.databaseName, t.connectionString, models, msg => console.log(`[tenant-sync] ${msg}`));
+      /* Supabase schema-per-tenant registry strings carry ?schema=<tenant
+       * schema> and connect as the TENANT ROLE. That role can read/write
+       * rows but does NOT own the tenant-schema tables (the migration
+       * restored them as the postgres user), so every ALTER TABLE it tries
+       * fails with 42501 "must be owner of table" — the per-tenant sync was
+       * a silent no-op that never healed tenant-schema drift. The tenant
+       * schemas live in the SAME single database as the platform (public)
+       * schema, and the PLATFORM connection logs in as the table-owning
+       * postgres user — so schema-per-tenant tenants are synced through the
+       * PLATFORM connection with schema-qualified DDL instead. Legacy
+       * database-per-tenant strings (no ?schema=) keep the old path: their
+       * registry user owns its database's tables. */
+      const { schema } = extractSchemaParam(t.connectionString);
+      const conn = schema ? platformUrl : t.connectionString;
+      await syncOneDatabase(t.databaseName, conn, models, msg => console.log(`[tenant-sync] ${msg}`), schema);
       await platform.query(
         `INSERT INTO "SchemaSyncState" ("id", "sourceHash", "syncedAt")
          VALUES ($1, $2, CURRENT_TIMESTAMP)

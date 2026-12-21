@@ -53,7 +53,19 @@ function minutesHealStatements(schema: string | null): string[] {
 /** Wrap a MeetingMinutes query with drift self-heal (see above).
  * Same semantics as withSchemaSync (drift error → idempotent heal → retry
  * once) but implemented inline so heal failures are aggregated into the
- * thrown error — diagnosable through the authenticated 500 diag field. */
+ * thrown error — diagnosable through the authenticated 500 diag field.
+ *
+ * Ownership fallback (live-drift fix): on Supabase schema-per-tenant setups
+ * every tenant schema lives in the SAME single database as the platform
+ * (public) schema, but the tenant connection logs in as the tenant ROLE —
+ * which is NOT the owner of the tables (they were restored/migrated by the
+ * postgres user). The tenant-role connection can read and write rows, but
+ * every ALTER TABLE heal statement fails with 42501 "must be owner of table
+ * MeetingMinutes", so the drift never heals and the module 500s forever.
+ * The PLATFORM client (src/lib/db, DATABASE_URL) connects as the table-
+ * owning postgres user in the very same database — so the schema-QUALIFIED
+ * DDL is re-attempted through it whenever the tenant-role heal could not fix
+ * the drift. Idempotent statements, additive-only: no risk either way. */
 async function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
   const client = db as { $executeRawUnsafe: (query: string) => Promise<unknown> };
   const schema = getClientSchema(db as object);
@@ -65,12 +77,29 @@ async function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T>
     if (!/column .* does not exist|does not exist in the current database|relation .* does not exist/i.test(msg)) {
       throw err;
     }
-    const healErrors: string[] = [];
+    const tenantHealErrors: string[] = [];
     for (const stmt of statements) {
       try {
         await client.$executeRawUnsafe(stmt);
       } catch (healErr) {
-        healErrors.push(String(healErr instanceof Error ? healErr.message : healErr).slice(0, 120));
+        tenantHealErrors.push(String(healErr instanceof Error ? healErr.message : healErr).slice(0, 80));
+      }
+    }
+    /* Ownership fallback — see comment above. Only the schema-QUALIFIED
+     * statements are safe here: the platform client's search_path resolves
+     * to the public schema, so unqualified forms would alter the WRONG
+     * (platform public) table. When the request itself targets the public
+     * schema there is nothing to fall back to (the same client owns it). */
+    const platformHealErrors: string[] = [];
+    if (schema) {
+      const platform = getPlatformDb() as unknown as { $executeRawUnsafe: (query: string) => Promise<unknown> };
+      const qualified = statements.filter((s) => s.includes(`"${schema}".`));
+      for (const stmt of qualified) {
+        try {
+          await platform.$executeRawUnsafe(stmt);
+        } catch (healErr) {
+          platformHealErrors.push(String(healErr instanceof Error ? healErr.message : healErr).slice(0, 80));
+        }
       }
     }
     try {
@@ -78,7 +107,7 @@ async function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T>
     } catch (retryErr) {
       const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
       throw new Error(
-        `minutes heal failed (schema=${schema ?? 'public'}; healErrors=[${healErrors.slice(0, 5).join(' | ')}]); retry: ${retryMsg.slice(0, 140)}`
+        `minutes heal failed (schema=${schema ?? 'public'}; tenantErrs=[${tenantHealErrors.slice(0, 2).join(' | ')}]; platformErrs=[${platformHealErrors.slice(0, 2).join(' | ')}]); retry: ${retryMsg.slice(0, 90)}`
       );
     }
   }
@@ -94,7 +123,7 @@ class Conflict409 extends Error {}
  * class in authenticated 500 responses so live drift issues are diagnosable. */
 function diagOf(e: unknown): string | undefined {
   const msg = e instanceof Error ? e.message : String(e);
-  return process.env.NODE_ENV === 'production' ? msg.slice(0, 200) : undefined;
+  return process.env.NODE_ENV === 'production' ? msg.slice(0, 460) : undefined;
 }
 
 
