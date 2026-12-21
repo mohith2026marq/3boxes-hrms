@@ -270,6 +270,28 @@ function parseJsonArray(raw: unknown): unknown[] {
   }
 }
 
+/* Participant-id sanitizer (2026-12-21 live-data finding): the production
+ * dummy data contains meetings whose participants JSON holds literal
+ * "null"/"undefined" strings (e.g. ["null","null"]) — a script-era write
+ * with String(null) ids. Those ids can never resolve to an Employee row but
+ * still produce PHANTOM invitation rows and phantom participant chips.
+ * Every write path normalizes ids through here, and every read path drops
+ * them, so garbage can neither be stored nor surface in the UI. */
+const BAD_PID = new Set(['', 'null', 'undefined', 'false', '0', '[object object]']);
+function cleanParticipantIds(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of list) {
+    const pid = String(v ?? '').trim();
+    if (!pid || BAD_PID.has(pid.toLowerCase())) continue;
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    out.push(pid);
+  }
+  return out;
+}
+
 const initialsOf = (name: string): string =>
   name
     .split(/\s+/)
@@ -347,7 +369,7 @@ function mapMeeting(m: Record<string, unknown>) {
     endTime: m.endTime as string,
     type: m.type as string,
     organizerId: (m.organizerId as string) || '',
-    participantIds: parseJsonArray(m.participants).map(String),
+    participantIds: cleanParticipantIds(parseJsonArray(m.participants)),
     department: (m.department as string) || '',
     roomId: (m.roomId as string) || null,
     meetingLink: (m.meetingLink as string) || null,
@@ -414,8 +436,9 @@ function validateMeetingInput(input: Record<string, unknown>): string | null {
   if (!String(input.title ?? '').trim()) return 'Meeting title is required.';
   if (!input.date) return 'Date is required.';
   if (toMin(String(input.endTime)) <= toMin(String(input.startTime))) return 'End time must be later than the start time.';
-  const participants = Array.isArray(input.participantIds) ? input.participantIds : [];
-  if (participants.length === 0) return 'At least one participant is required.';
+  /* Cleaned ids count for the "at least one participant" rule — a payload of
+   * ["null","null"] must be rejected, not silently accepted. */
+  if (cleanParticipantIds(input.participantIds).length === 0) return 'At least one participant is required.';
   const type = String(input.type);
   if (type !== 'online' && !input.roomId) return 'A meeting room is required for in-person and hybrid meetings.';
   if (type !== 'in-person' && !String(input.meetingLink ?? '').trim()) return 'A meeting link is required for online and hybrid meetings.';
@@ -702,9 +725,8 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       for (const m of meetings) {
         /* Invitations exist for the SELECTED PARTICIPANTS only — the
          * organizer schedules the meeting and does not RSVP to themself. */
-        const pids = parseJsonArray(m.participants).map(String);
-        for (const pid of Array.from(new Set(pids))) {
-          if (!pid) continue;
+        const pids = cleanParticipantIds(parseJsonArray(m.participants));
+        for (const pid of pids) {
           const row = invIndex.get(`${m.id}|${pid}`);
           invitations.push(
             row
@@ -779,9 +801,9 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
             type: String(input.type ?? 'online'),
             status: 'scheduled',
             organizerId: String(input.organizerId ?? myEmployeeId) || null,
-            participants: JSON.stringify(Array.isArray(input.participantIds) ? input.participantIds : []),
+            participants: JSON.stringify(cleanParticipantIds(input.participantIds)),
             attendance: JSON.stringify(
-              (Array.isArray(input.participantIds) ? input.participantIds : []).map((pid: string) => ({ employeeId: pid, status: 'pending' }))
+              cleanParticipantIds(input.participantIds).map((pid: string) => ({ employeeId: pid, status: 'pending' }))
             ),
             department: String(input.department ?? ''),
             roomId: (input.roomId as string) || null,
@@ -793,7 +815,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         /* Auto-generate the invitation rows for every selected participant
          * (shown to them on the Employee-Side Meetings dashboard). */
         try {
-          const createdPids = Array.from(new Set(parseJsonArray(created.participants).map(String)));
+          const createdPids = cleanParticipantIds(parseJsonArray(created.participants));
           if (createdPids.length > 0) {
             await db.meetingInvitation.createMany({
               data: createdPids.map((employeeId) => ({ meetingId: created.id, employeeId, status: 'invited' })),
@@ -831,7 +853,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           if (conflictLabel) return bad(`Room is not available at that time (conflicts with “${conflictLabel}”).`, 409);
         }
 
-        const participants = Array.isArray(input.participantIds) ? input.participantIds : [];
+        const participants = cleanParticipantIds(input.participantIds);
         const prevAttendance = parseJsonArray(existing.attendance);
         const attendance = participants.map((pid: string) => {
           const prev = prevAttendance.find((a) => (a as Record<string, unknown>).employeeId === pid) as Record<string, unknown> | undefined;
@@ -1459,7 +1481,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           orderBy: [{ date: 'desc' }, { startTime: 'asc' }],
         })) as unknown as Record<string, unknown>[];
         const mine = meetingsRaw.filter((m) => {
-          const pids = parseJsonArray(m.participants).map(String);
+          const pids = cleanParticipantIds(parseJsonArray(m.participants));
           return pids.includes(myEmployeeId) || String(m.organizerId || '') === myEmployeeId;
         });
         const myMeetingIds = mine.map((m) => String(m.id));
@@ -1470,7 +1492,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         try {
           const seeds: { meetingId: string; employeeId: string; status: string }[] = [];
           for (const m of mine) {
-            for (const pid of parseJsonArray(m.participants).map(String)) {
+            for (const pid of cleanParticipantIds(parseJsonArray(m.participants))) {
               seeds.push({ meetingId: String(m.id), employeeId: pid, status: 'invited' });
             }
           }
@@ -1577,7 +1599,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       try {
         const meeting = await db.meeting.findUnique({ where: { id: meetingId } });
         if (!meeting) return bad('Meeting not found.', 404);
-        const pids = parseJsonArray(meeting.participants).map(String);
+        const pids = cleanParticipantIds(parseJsonArray(meeting.participants));
         const invited = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
         if (!invited) return bad('You are not a participant of this meeting.', 403);
         const respondedAt = status === 'invited' ? null : new Date();
@@ -1630,7 +1652,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       try {
         const meeting = await db.meeting.findUnique({ where: { id: meetingId } });
         if (!meeting) return bad('Meeting not found.', 404);
-        const pids = parseJsonArray(meeting.participants).map(String);
+        const pids = cleanParticipantIds(parseJsonArray(meeting.participants));
         const authorized = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
         if (!authorized) return bad('You can only submit minutes for meetings you attend.', 403);
         const created = await minutesWithHeal(db, () => db.meetingMinutes.create({
