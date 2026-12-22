@@ -29,12 +29,14 @@ export default function KpiCards() {
   if (!db) return null;
 
   const meetings = db.meetings || [];
-  const upcoming = getUpcomingByPhase(meetings, now).length;
+  const upcomingList = getUpcomingByPhase(meetings, now);
+  const upcoming = upcomingList.length;
   const todays = meetings.filter((m) => m.date === now.date && m.status !== 'cancelled').length;
   const completed = meetings.filter((m) => m.status === 'completed').length;
   const pendingActions = (db.actionItems || []).filter((a) => a.status !== 'completed').length;
+  const upcomingIds = new Set(upcomingList.map((m) => m.id));
   const awaitingResponse = (db.invitations || []).filter(
-    (i) => (i.status === 'invited' || i.status === 'tentative') && meetings.some((m) => m.id === i.meetingId && m.status === 'scheduled')
+    (i) => i.status === 'invited' && upcomingIds.has(i.meetingId)
   ).length;
 
   const cards = [

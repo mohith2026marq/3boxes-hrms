@@ -37,6 +37,17 @@ export function nowPartsFromDate(d: Date): NowParts {
   return { date: `${d.getFullYear()}-${m}-${day}`, minutes: toMin(`${hh}:${mm}`) };
 }
 
+/** UTC-getter twin of nowPartsFromDate. shiftNow composes the company wall
+ * clock as a Date.UTC instant before reading it back — local getters there
+ * would silently drift the clock by the browser's UTC offset. */
+export function nowPartsFromUTCDate(d: Date): NowParts {
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return { date: `${d.getUTCFullYear()}-${m}-${day}`, minutes: toMin(`${hh}:${mm}`) };
+}
+
 export function browserNow(): NowParts {
   return nowPartsFromDate(new Date());
 }
@@ -48,7 +59,7 @@ export function shiftNow(now: NowParts, deltaMs: number): NowParts {
   if (!deltaMs) return now;
   const [y, m, d] = now.date.split('-').map(Number);
   const total = Date.UTC(y, (m || 1) - 1, d || 1) + now.minutes * 60000 + deltaMs;
-  return nowPartsFromDate(new Date(total));
+  return nowPartsFromUTCDate(new Date(total));
 }
 
 /** ISO parts → NowParts for a 'YYYY-MM-DD' + 'HH:MM' pair. */
