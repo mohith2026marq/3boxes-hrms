@@ -6,8 +6,8 @@
  * highlighted).
  * ======================================================================= */
 import React, { useState } from 'react';
-import { CalendarPlus, ListChecks, ChevronRight } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { CalendarPlus, ListChecks, ChevronRight, ShieldAlert } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import type { Meeting } from '@/lib/meetings/types';
 import { isOverdue } from '@/lib/meetings/utils';
 import PageBanner from '@/components/meetings/PageBanner';
@@ -19,6 +19,20 @@ import MeetingsCalendar from '@/components/my-meetings/MeetingsCalendar';
 import MeetingDetailModal from '@/components/my-meetings/MeetingDetailModal';
 import { useMyMeetings } from '@/components/my-meetings/MyDataProvider';
 import { StatusBadge, PriorityBadge } from '@/components/my-meetings/ui';
+
+/* Denied banner — shown when the MeetingsAccessGuard returned an employee
+ * here after they tried to open a Tenant Admin Meetings page by direct URL
+ * (?denied=admin). Employee-side only. */
+function DeniedBanner() {
+  const denied = useSearchParams().get('denied');
+  if (denied !== 'admin') return null;
+  return (
+    <div className="denied-note">
+      <ShieldAlert size={14} />
+      The Tenant Admin Meetings area is restricted — you were returned to your Meetings.
+    </div>
+  );
+}
 
 function PendingActionsCard() {
   const { db, now } = useMyMeetings();
@@ -77,6 +91,9 @@ export default function MyMeetingsDashboard() {
 
   return (
     <>
+      <React.Suspense fallback={null}>
+        <DeniedBanner />
+      </React.Suspense>
       <PageBanner
         icon={<CalendarPlus size={22} />}
         title="My Meetings"

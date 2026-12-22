@@ -1,0 +1,44 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": false,
+    "tsBuildInfoFile": "/tmp/rbac-guard.tsbuildinfo",
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "src/app/meetings/**/*.tsx",
+    "src/app/(dashboard)/my-meetings/**/*.tsx",
+    "src/components/meetings/**/*.tsx",
+    "src/components/my-meetings/**/*.tsx",
+    "src/lib/meetings/*.ts",
+    "src/lib/roleAccess.ts",
+    "src/store/authStore.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

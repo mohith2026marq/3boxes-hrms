@@ -6619,3 +6619,30 @@ Note for future schema work: scripts/tenant-schema-sync.js should eventually
 honor the ?schema= parameter of the registry URLs the same way (its inventory
 and DDL are all unqualified public-schema today); the runtime heal covers the
 meetings feature meanwhile.
+
+## 2026-12-22 — fix(meetings): route-level RBAC guard — employees can no longer open Tenant Admin Meetings pages by direct URL
+
+Closes the gap the RBAC audit found: the API already rejects every
+employee-role write with 403, but /meetings/* pages (dashboard, schedule,
+all, rooms, book-room, minutes, actions) themselves rendered for anyone,
+so an employee opening an admin page by direct URL saw the admin shell.
+
+- New MeetingsAccessGuard (src/components/meetings/MeetingsAccessGuard.tsx)
+  wraps the /meetings layout. It waits for the /api/auth/me-backed
+  authStore boot (never guesses the role), then: self-service roles are
+  router.replace'd to /my-meetings?denied=admin (never rendered, not even
+  a first-paint flash); admins/managers render exactly as before;
+  not-signed-in keeps the documented legacy public-prototype behaviour.
+- The guard itself triggers the authStore boot (same one-shot
+  `if (!user) fetchUser()` AppShell uses). Without this the placeholder
+  kept children — AppShell, the historical boot trigger — from mounting
+  and the module deadlocked on "Verifying access…" forever. Caught by
+  local browser verification before push.
+- /my-meetings (employee module) shows a scoped denied banner when
+  returned with ?denied=admin — CSS scoped under .my-meetings-root so it
+  cannot touch the Admin module.
+- bun.lock re-synced to package.json (^7.10.1 prisma / 7.10.1 CLI) — the
+  committed lockfile still pinned 7.8.0.
+- Scoped typecheck: tsconfig.rbac-guard.json — 0 errors in all changed
+  files (pre-existing errors in untouched companyContextStore /
+  UpcomingMeetings remain, ignoreBuildErrors as before).
