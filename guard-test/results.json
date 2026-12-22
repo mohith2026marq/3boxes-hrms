@@ -1,0 +1,54 @@
+[
+  {
+    "name": "U1 unauth children (public prototype) render",
+    "ok": true
+  },
+  {
+    "name": "U2 no infinite /api/auth/me loop (≤6 calls after 8s+)",
+    "ok": true,
+    "detail": "calls=2"
+  },
+  {
+    "name": "U3 children stay mounted (mounts ≤ 4)",
+    "ok": true,
+    "detail": "mounts=1"
+  },
+  {
+    "name": "U4 no redirect for unauth",
+    "ok": true,
+    "detail": "redirects=0"
+  },
+  {
+    "name": "U5 prototype still visible at end",
+    "ok": true
+  },
+  {
+    "name": "A1 admin children render",
+    "ok": true
+  },
+  {
+    "name": "A2 no loop for admin (calls ≤ 6)",
+    "ok": true,
+    "detail": "calls=2"
+  },
+  {
+    "name": "A3 no redirect for admin",
+    "ok": true,
+    "detail": "[]"
+  },
+  {
+    "name": "E1 employee NEVER sees admin module",
+    "ok": true,
+    "detail": "mounts=0"
+  },
+  {
+    "name": "E2 employee redirected to /my-meetings?denied=admin",
+    "ok": true,
+    "detail": "[\"/my-meetings?denied=admin\",\"/my-meetings?denied=admin\"]"
+  },
+  {
+    "name": "E3 no loop for employee (calls ≤ 6)",
+    "ok": true,
+    "detail": "calls=2"
+  }
+]

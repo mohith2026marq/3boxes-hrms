@@ -6646,3 +6646,49 @@ so an employee opening an admin page by direct URL saw the admin shell.
 - Scoped typecheck: tsconfig.rbac-guard.json — 0 errors in all changed
   files (pre-existing errors in untouched companyContextStore /
   UpcomingMeetings remain, ignoreBuildErrors as before).
+
+## 2026-12-22 — fix(meetings): unauthenticated /meetings no longer deadlocks on "Verifying access…" — public-prototype latch
+
+Live verification of the RBAC guard deployment (a748a55d) found the
+unauthenticated path permanently stuck on "Verifying access…", firing
+/api/auth/me ~7×/second forever (reproduced headlessly with a network
+capture: ~130ms request cadence, page text never changes).
+
+Root cause — an unmount/remount oscillation between the guard and AppShell:
+the guard's placeholder renders whenever `isLoading` is true, which unmounts
+children (incl. AppShell); AppShell is the module's historical boot trigger
+(`if (!authUser) fetchUser()` on every mount), so the next mount re-boots the
+store → `isLoading: true` → placeholder again → 401 → `isLoading: false` →
+children remount → … Admins and employees never hit the loop because their
+fetchUser resolves with a user, which both stops AppShell's re-boot and (for
+employees) redirects away; only the signed-OUT path oscillates.
+
+Fix — a one-way "public access settled" latch in MeetingsAccessGuard: the
+first time the store settles NOT authenticated (a completed /api/auth/me 401,
+or the no-token fast path at store init — both mean "definitively signed
+out"), the module latches into its documented legacy public-prototype
+behaviour and stays latched. Children mount once, AppShell stays mounted, and
+its effect deps (authUser) don't change, so the loop settles after a single
+redundant boot call. The placeholder still shows while the first
+/api/auth/me is in flight; self-service roles are still redirected (never a
+first-paint flash of the admin shell); admins render exactly as before.
+
+Verified with a real-code harness (guard-test/): the actual
+MeetingsAccessGuard + authStore + roleAccess bundled with bun (a stub for
+next/navigation only; window.fetch stubbed to 401/200), driven in headless
+Chromium across all three roles — 11/11 PASS:
+- unauth: children render & STAY mounted (1 mount), 2 /api/auth/me calls
+  total after 8s (pre-fix: endless), no redirect;
+- admin: children render, no redirect, 2 calls;
+- employee: children never render (0 mounts), redirected to
+  /my-meetings?denied=admin, 2 calls.
+Scoped tsc (tsconfig.rbac-guard.json): 0 errors in the changed file;
+pre-existing baseline errors elsewhere unchanged.
+
+Also: the live Arvind Rao (employee) login was re-broken on production — his
+Employee row had been re-created on 2026-12-21 via the two-step
+Employees → Credentials flow, so the linked User never received the standard
+demo password. Fixed through the app's own admin workflow (PUT
+/api/employees/credentials, action reset_password, issued by the tenant
+admin) — no rows deleted or re-created; login verified working
+(role: employee). No code change needed for that part.

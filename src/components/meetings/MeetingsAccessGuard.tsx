@@ -41,6 +41,26 @@ export default function MeetingsAccessGuard({ children }: { children: React.Reac
     if (!user) fetchUser().catch(() => {});
   }, [user, fetchUser]);
 
+  /* One-way latch: the first time the store settles NOT authenticated
+   * (a completed /api/auth/me 401, or the no-token fast path at store
+   * init — both mean "definitively signed out"), latch into the documented
+   * public-prototype behaviour and STAY latched.
+   *
+   * Why the latch is required: the placeholder below unmounts children
+   * whenever isLoading goes true. AppShell (the historical boot trigger,
+   * inside children) re-boots the store on EVERY mount — so without the
+   * latch the unauthenticated path oscillates forever:
+   *   children mount → AppShell fetchUser() → isLoading true → placeholder
+   *   (AppShell unmounts) → 401 → isLoading false → children mount → …
+   * This was observed live as an endless "Verifying access…" page firing
+   * /api/auth/me ~7×/second. With the latch, children mount once, AppShell
+   * stays mounted, its effect deps (authUser) don't change, and the loop
+   * settles after a single redundant boot call. */
+  const [publicAccessSettled, setPublicAccessSettled] = React.useState(false);
+  React.useEffect(() => {
+    if (!isLoading && !isAuthenticated) setPublicAccessSettled(true);
+  }, [isLoading, isAuthenticated]);
+
   const selfService = isAuthenticated && isSelfServiceRole(user?.role);
 
   /* Auth check — wait for /api/auth/me (authStore boot) before deciding,
@@ -54,8 +74,10 @@ export default function MeetingsAccessGuard({ children }: { children: React.Reac
   }, [isLoading, isAuthenticated, user?.role, router]);
 
   /* Never render the admin module for a self-service role (not even a
-   * first-paint flash) and never while the role is still unresolved. */
-  if (isLoading || selfService) {
+   * first-paint flash) and never while the role is still unresolved —
+   * except once public access has settled, where the module must keep its
+   * documented no-login prototype behaviour (see the latch above). */
+  if ((isLoading && !publicAccessSettled) || selfService) {
     return (
       <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div style={{ fontSize: 12, color: '#94a3b8' }}>Verifying access…</div>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MeetingsAccessGuard harness</title>
+<script>
+  /* Runs BEFORE the harness module: patch fetch + set the scenario. */
+  if (!window.process) {
+    window.process = { env: {}, platform: 'browser', browser: true, nextTick: (f) => f() };
+  }
+  window.__scenario = '__SCENARIO__';
+  window.__meCalls = 0;
+  window.__redirects = [];
+  window.__mounts = 0;
+  window.__meCallLog = [];
+  const realFetch = window.fetch ? window.fetch.bind(window) : null;
+  window.fetch = async function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    if (url.indexOf('/api/auth/me') !== -1) {
+      window.__meCalls++;
+      window.__meCallLog.push(Date.now());
+      if (window.__scenario === 'unauth') {
+        return new Response(JSON.stringify({ error: 'No token provided' }), {
+          status: 401, headers: { 'Content-Type': 'application/json' } });
+      }
+      const user = window.__scenario === 'admin'
+        ? { id: 'u-admin', name: 'Madhuri N', email: 'madhuri@marqaitech.com', role: 'tenant_admin' }
+        : { id: 'u-emp', name: 'Arvind Rao', email: 'arvind.rao@techcorpglobal.com', role: 'employee' };
+      // small artificial latency so the loading flaps are realistic
+      await new Promise((r) => setTimeout(r, 30));
+      return new Response(JSON.stringify(user), {
+        status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.indexOf('/api/rbac/my-permissions') !== -1) {
+      return new Response(JSON.stringify({ error: 'not found' }), {
+        status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    return realFetch ? realFetch(input, init) : Promise.reject(new Error('no network in harness'));
+  };
+  if (window.__scenario !== 'unauth') {
+    try { sessionStorage.setItem('tb_token', 'stub-token'); } catch (e) {}
+  }
+</script>
+<script type="importmap">
+{ "imports": { "next/navigation": "./stub-router.js" } }
+</script>
+</head>
+<body style="font-family: sans-serif; margin: 40px;">
+<div id="root"></div>
+<script type="module" src="./harness.js"></script>
+</body>
+</html>
