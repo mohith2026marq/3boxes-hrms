@@ -92,6 +92,14 @@ const C: Record<string, string> = {
 //  Functional items → sidebar items
 // ══════════════════════════════════════════════════════════════
 
+/* Employee self-service roles (mirrors SELF_SERVICE_ROLE_KEYS in
+ * src/lib/roleAccess.ts — kept local so navData stays client-safe):
+ * the ONLY roles that see the Employee-side "My Meetings" participant
+ * nav group. Tenant admins / admins / managers keep their single
+ * admin meetings entry ("Meetings" → /meetings) — the two roles never
+ * share the same meetings nav, matching the role-based UI contract. */
+const SELF_SERVICE_ROLES = ['employee', 'finance', 'it_admin', 'candidate', 'job_seeker'];
+
 export const navSections: NavSection[] = [
 
   // ─── 0. SUPER ADMIN (platform-level, super_admin only) ───
@@ -925,12 +933,15 @@ export const navSections: NavSection[] = [
       // Read-only view of the meetings the signed-in employee is invited to:
       // respond to invitations, browse rooms/minutes, track own action items.
       // Scheduling stays with admins in the full Meetings module above.
-      { label: 'My Meetings', href: '#my-meetings-divider', icon: <FiVideo className="w-3.5 h-3.5" />, isDivider: true },
-      { label: 'Meetings Dashboard', href: '/my-meetings', icon: <FiGrid className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
-      { label: 'All Meetings', href: '/my-meetings/all', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration' },
-      { label: 'Meeting Rooms', href: '/my-meetings/rooms', icon: <FiMapPin className="w-4 h-4" />, moduleKey: 'collaboration' },
-      { label: 'Meeting Minutes', href: '/my-meetings/minutes', icon: <FiFileText className="w-4 h-4" />, moduleKey: 'collaboration' },
-      { label: 'Action Items', href: '/my-meetings/actions', icon: <FiList className="w-4 h-4" />, moduleKey: 'collaboration' },
+      // Role-scoped: this participant group is the Employee-side UI ONLY —
+      // tenant admins / admins / managers keep the single admin entry
+      // ("Meetings" → /meetings above) so the two roles never share nav items.
+      { label: 'My Meetings', href: '#my-meetings-divider', icon: <FiVideo className="w-3.5 h-3.5" />, isDivider: true, roles: SELF_SERVICE_ROLES },
+      { label: 'Meetings Dashboard', href: '/my-meetings', icon: <FiGrid className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true, roles: SELF_SERVICE_ROLES },
+      { label: 'All Meetings', href: '/my-meetings/all', icon: <FiVideo className="w-4 h-4" />, moduleKey: 'collaboration', roles: SELF_SERVICE_ROLES },
+      { label: 'Meeting Rooms', href: '/my-meetings/rooms', icon: <FiMapPin className="w-4 h-4" />, moduleKey: 'collaboration', roles: SELF_SERVICE_ROLES },
+      { label: 'Meeting Minutes', href: '/my-meetings/minutes', icon: <FiFileText className="w-4 h-4" />, moduleKey: 'collaboration', roles: SELF_SERVICE_ROLES },
+      { label: 'Action Items', href: '/my-meetings/actions', icon: <FiList className="w-4 h-4" />, moduleKey: 'collaboration', roles: SELF_SERVICE_ROLES },
       { label: 'Email', href: '/email', icon: <FiMail className="w-4 h-4" />, moduleKey: 'collaboration', isNew: true },
 
       // ── Productivity ──
