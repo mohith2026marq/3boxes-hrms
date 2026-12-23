@@ -6,7 +6,7 @@
  * ======================================================================= */
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { CalendarDays, Clock, MapPin, Users, Link2, ExternalLink, Copy, Pencil, Ban, Trash2, FileText, ListChecks, Check, XCircle, RotateCcw, CheckCircle2 } from 'lucide-react';
+import { CalendarDays, Clock, MapPin, Users, Link2, ExternalLink, Copy, Pencil, Ban, Trash2, FileText, ListChecks, Check, XCircle, RotateCcw, CheckCircle2, Mail, BellRing } from 'lucide-react';
 import { useApp } from './DataProvider';
 import type { Meeting } from '@/lib/meetings/types';
 import { meetingPhase, canJoinNow, PHASE_BADGES } from '@/lib/meetings/status';
@@ -216,20 +216,92 @@ export default function MeetingModal({ meeting, onClose }: { meeting: Meeting | 
               <div style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 12 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 800, marginBottom: 8 }}>Participants ({participants.length})</div>
                 <FacePile ids={live.participantIds} employees={db.employees} max={5} />
-                {/* Employee-Side Meetings: RSVP responses from the invitation
-                 * rows in /api/meetings/state — admins see who accepted,
-                 * declined or is still deciding. */}
+                {/* ── Invitation Responses (Meeting Invitations feature) ──
+                 * Per-attendee tracking from the MeetingInvitation rows in
+                 * /api/meetings/state: official email, email delivery status
+                 * (sent/failed/pending), RSVP response + response timestamp,
+                 * plus admin retry / reminder actions. */}
                 {(() => {
-                  const invitations = ((db as unknown as { invitations?: { meetingId: string; employeeId: string; status: string }[] }).invitations || [])
-                    .filter((i) => i.meetingId === live.id);
+                  const invitations = (db.invitations || []).filter((i) => i.meetingId === live.id);
                   if (invitations.length === 0) return null;
                   const count = (s: string) => invitations.filter((i) => i.status === s).length;
+                  const failedEmails = invitations.filter((i) => (i.emailStatus ?? 'pending') === 'failed');
+                  const awaiting = invitations.filter((i) => i.status === 'invited');
+                  const fmtStamp = (iso: string | null): string => {
+                    if (!iso) return '—';
+                    try {
+                      return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+                    } catch {
+                      return '—';
+                    }
+                  };
+                  const deliveryBadge = (i: typeof invitations[number]) => {
+                    const st = i.emailStatus ?? 'pending';
+                    if (st === 'sent') return <span className="bdg green" title={i.emailSentAt ? `Delivered ${fmtStamp(i.emailSentAt)}` : 'Delivered'}>Sent</span>;
+                    if (st === 'failed') return <span className="bdg red" title={i.emailError || 'Delivery failed'}>Failed</span>;
+                    return <span className="bdg amber" title={i.emailError || 'No email provider configured — logged only'}>Pending</span>;
+                  };
                   return (
-                    <div style={{ marginTop: 8, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                      {count('accepted') > 0 && <span className="bdg green">{count('accepted')} accepted</span>}
-                      {count('tentative') > 0 && <span className="bdg amber">{count('tentative')} tentative</span>}
-                      {count('declined') > 0 && <span className="bdg red">{count('declined')} declined</span>}
-                      {count('invited') > 0 && <span className="bdg blue">{count('invited')} invited</span>}
+                    <div style={{ marginTop: 10 }}>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 8 }}>
+                        {count('accepted') > 0 && <span className="bdg green">{count('accepted')} accepted</span>}
+                        {count('tentative') > 0 && <span className="bdg amber">{count('tentative')} tentative</span>}
+                        {count('declined') > 0 && <span className="bdg red">{count('declined')} declined</span>}
+                        {count('invited') > 0 && <span className="bdg blue">{count('invited')} awaiting reply</span>}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {participants.map((p) => {
+                          const inv = invitations.find((i) => i.employeeId === p!.id);
+                          if (!inv) return null;
+                          const rsvp =
+                            inv.status === 'accepted' ? { cls: 'green', label: 'Accepted' } :
+                            inv.status === 'declined' ? { cls: 'red', label: 'Rejected' } :
+                            inv.status === 'tentative' ? { cls: 'amber', label: 'Tentative' } :
+                            { cls: 'blue', label: 'Pending Response' };
+                          return (
+                            <div key={p!.id} style={{ border: '1px solid #f0f3f8', borderRadius: 8, padding: '5px 7px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                                <Avatar e={p!} size={16} ring={false} />
+                                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700 }}>{p!.name}</span>
+                                <span className={`bdg ${rsvp.cls}`}>{rsvp.label}</span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 9, color: 'var(--muted)', marginTop: 3, paddingLeft: 22 }}>
+                                <Mail size={9} style={{ flex: 'none' }} />
+                                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p!.email || 'No official email on record'}>{p!.email || '— no email on record'}</span>
+                                <span style={{ flex: 'none', display: 'inline-flex', gap: 4, alignItems: 'center', marginLeft: 'auto' }}>
+                                  {deliveryBadge(inv)}
+                                  {(inv.emailStatus ?? 'pending') === 'failed' && (
+                                    <button
+                                      title="Retry this invitation email"
+                                      onClick={() => actions.resendInvitations(live.id, 'resend', p!.id)}
+                                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--faint)', display: 'flex', padding: 0 }}
+                                    >
+                                      <RotateCcw size={10} />
+                                    </button>
+                                  )}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 8.5, color: 'var(--faint)', marginTop: 3, paddingLeft: 22 }}>
+                                {inv.respondedAt ? `Responded ${fmtStamp(inv.respondedAt)}` : 'No response yet'}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {live.status === 'scheduled' && (failedEmails.length > 0 || awaiting.length > 0) && (
+                        <div style={{ display: 'flex', gap: 6, marginTop: 9, flexWrap: 'wrap' }}>
+                          {failedEmails.length > 0 && (
+                            <button className="btn ghost sm" style={{ padding: '3px 8px' }} onClick={() => actions.resendInvitations(live.id, 'resend')}>
+                              <RotateCcw size={10} /> Resend failed ({failedEmails.length})
+                            </button>
+                          )}
+                          {awaiting.length > 0 && (
+                            <button className="btn ghost sm" style={{ padding: '3px 8px' }} onClick={() => actions.resendInvitations(live.id, 'reminder')}>
+                              <BellRing size={10} /> Remind awaiting reply ({awaiting.length})
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })()}

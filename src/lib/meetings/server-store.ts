@@ -80,6 +80,17 @@ export class ServerMeetingsStore {
     await send(`meetings/${meetingId}/attendance`, 'POST', { employeeId, mark });
   }
 
+  /** Admin retry of failed invitation emails / cooldown-guarded reminders
+   * to non-responders (Meeting Invitations feature). Server enforces the
+   * admin/manager role; returns the fresh invitation rows + summary. */
+  async resendInvitations(
+    meetingId: string,
+    mode: 'resend' | 'reminder',
+    employeeId?: string,
+  ): Promise<{ summary: { attempted: number; sent: number; failed: number; pending: number; skipped: number }; invitations: unknown[] }> {
+    return send('invitations/resend', 'POST', { meetingId, mode, ...(employeeId ? { employeeId } : {}) });
+  }
+
   async deleteMeeting(id: string): Promise<void> {
     await send(`meetings/${id}`, 'DELETE');
   }

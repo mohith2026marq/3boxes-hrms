@@ -3110,6 +3110,19 @@ async function main() {
     `CREATE INDEX IF NOT EXISTS "MeetingInvitation_employeeId_idx" ON "MeetingInvitation"("employeeId")`,
     `CREATE INDEX IF NOT EXISTS "MeetingInvitation_meetingId_idx" ON "MeetingInvitation"("meetingId")`,
     `CREATE INDEX IF NOT EXISTS "MeetingInvitation_status_idx" ON "MeetingInvitation"("status")`,
+    // ─── Invitation email delivery tracking (additive, 2026-12) ────
+    // Per-attendee delivery state for the automatic invitation emails
+    // (sent / failed / pending) + attempt timestamps and the reminder
+    // cooldown stamp. Mirrors prisma/schema.prisma model MeetingInvitation.
+    // Tenant databases receive the same columns from
+    // scripts/tenant-schema-sync.js (it parses the Prisma schema directly)
+    // and from the runtime invitationsWithHeal drift heal in
+    // src/lib/meetings/api.ts.
+    `ALTER TABLE "MeetingInvitation" ADD COLUMN IF NOT EXISTS "emailStatus" TEXT DEFAULT 'pending'`,
+    `ALTER TABLE "MeetingInvitation" ADD COLUMN IF NOT EXISTS "emailSentAt" TIMESTAMP(3)`,
+    `ALTER TABLE "MeetingInvitation" ADD COLUMN IF NOT EXISTS "lastEmailAttemptAt" TIMESTAMP(3)`,
+    `ALTER TABLE "MeetingInvitation" ADD COLUMN IF NOT EXISTS "emailError" TEXT`,
+    `ALTER TABLE "MeetingInvitation" ADD COLUMN IF NOT EXISTS "reminderSentAt" TIMESTAMP(3)`,
     `ALTER TABLE "MeetingActionItem" ADD COLUMN IF NOT EXISTS "progressNotes" TEXT`,
 
     // ─── Employee-Side Meeting Minutes (additive, 2026-12) ────────────────

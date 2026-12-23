@@ -23,6 +23,9 @@ export interface Employee {
   department: string;
   initials: string;
   hue: number; // avatar gradient base
+  /** Official email (server mode) — used by the admin's attendee
+   * response tracking list (Meeting Invitations feature). */
+  email?: string;
 }
 
 export interface Attachment {
@@ -135,6 +138,27 @@ export interface ActionItem {
   updatedAt: string;
 }
 
+/* ─── Meeting invitations (Employee-Side Meetings + Meeting Invitations) ─
+ * Per (meeting, employee) RSVP record. The email-delivery fields are
+ * optional: older rows / virtual rows surface with their defaults. */
+export type RsvpStatus = 'invited' | 'accepted' | 'declined' | 'tentative';
+export type EmailDeliveryStatus = 'pending' | 'sent' | 'failed';
+
+export interface InvitationRow {
+  id: ID;
+  meetingId: ID;
+  employeeId: ID;
+  status: RsvpStatus;
+  respondedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  emailStatus?: EmailDeliveryStatus;
+  emailSentAt?: string | null;
+  lastEmailAttemptAt?: string | null;
+  emailError?: string | null;
+  reminderSentAt?: string | null;
+}
+
 export interface Database {
   version: number;
   currentUserId: ID;
@@ -146,6 +170,8 @@ export interface Database {
   bookings: RoomBooking[];
   minutesList: Minutes[];
   actionItems: ActionItem[];
+  /** Invitation RSVP + email-delivery rows (server-mode snapshot). */
+  invitations?: InvitationRow[];
 }
 
 /* ------------------------- input shapes for CRUD ------------------------ */

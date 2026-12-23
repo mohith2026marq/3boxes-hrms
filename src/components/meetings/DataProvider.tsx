@@ -63,6 +63,9 @@ interface Ctx {
     reopenMeeting: (id: string) => Promise<void | undefined>;
     deleteMeeting: (id: string) => Promise<void | undefined>;
     setAttendance: (mid: string, eid: string, mark: 'attended' | 'missed') => Promise<void | undefined>;
+    /** Meeting Invitations feature: admin retry of failed invitation
+     * emails / cooldown-guarded reminder to non-responders. */
+    resendInvitations: (meetingId: string, mode: 'resend' | 'reminder', employeeId?: string) => Promise<void | undefined>;
     createBooking: (i: BookingInput) => Promise<RoomBooking | undefined>;
     updateBooking: (id: string, i: BookingInput) => Promise<RoomBooking | undefined>;
     cancelBooking: (id: string) => Promise<void | undefined>;
@@ -389,6 +392,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       reopenMeeting: (id) => wrap(async () => after(isServer() ? await serverStore.setMeetingStatus(id, 'scheduled') : store.setMeetingStatus(id, 'scheduled')), 'Meeting reopened'),
       deleteMeeting: (id) => wrap(async () => after(isServer() ? await serverStore.deleteMeeting(id) : store.deleteMeeting(id)), 'Meeting deleted'),
       setAttendance: (mid, eid, mark) => wrap(async () => after(isServer() ? await serverStore.setAttendance(mid, eid, mark) : store.setAttendance(mid, eid, mark)), undefined),
+      resendInvitations: (mid, m, eid) => wrap(async () => {
+        if (!isServer()) {
+          toast('Invitation emails are a live-database feature — not available in prototype mode.', 'info');
+          return;
+        }
+        const res = await serverStore.resendInvitations(mid, m, eid);
+        const s = res?.summary;
+        if (s) {
+          toast(
+            m === 'reminder'
+              ? `Reminder emails: ${s.sent} sent, ${s.pending} pending, ${s.failed} failed, ${s.skipped} skipped (cooldown/already responded).`
+              : `Invitation emails retried: ${s.sent} sent, ${s.pending} pending, ${s.failed} failed.`,
+            s.failed + s.pending > 0 ? 'info' : 'success',
+          );
+        }
+        await refreshServer();
+      }, undefined),
       createBooking: (i) => wrap(async () => after(isServer() ? await serverStore.createBooking(i) : store.createBooking(i)), 'Room booked successfully'),
       updateBooking: (id, i) => wrap(async () => after(isServer() ? await serverStore.updateBooking(id, i) : store.updateBooking(id, i)), 'Booking updated'),
       cancelBooking: (id) => wrap(async () => after(isServer() ? await serverStore.cancelBooking(id) : store.cancelBooking(id)), 'Booking cancelled'),

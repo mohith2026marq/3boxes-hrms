@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getPlatformDb, getDbForTenantById, getTenantSlugFromRequest, getClientSchema } from '@/lib/tenant-db';
 import { verifyToken, getTokenFromHeaders } from '@/lib/auth';
+import { sendMeetingInvitationEmails, meetingChanged, originFromRequest } from '@/lib/meetings/invite-mail';
 
 
 /* ──────────────────────────────────────────────────────────────────────────
@@ -113,6 +114,67 @@ async function minutesWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T>
   }
 }
 
+/* ──────────────────────────────────────────────────────────────────────────
+ * Invitation email-delivery columns · drift self-heal (same pattern as the
+ * minutes heal above). The tracking columns (emailStatus / emailSentAt /
+ * lastEmailAttemptAt / emailError / reminderSentAt) are applied at BUILD
+ * time by scripts/schema-sync.js + scripts/tenant-schema-sync.js; on tenant
+ * databases the build could not reach, the first invitation write fails
+ * with "column does not exist" — this heal applies the idempotent DDL on
+ * the same client and retries once.
+ * ────────────────────────────────────────────────────────────────────────── */
+const INVITATION_HEAL_COLUMNS: [string, string][] = [
+  ['emailStatus', `TEXT DEFAULT 'pending'`],
+  ['emailSentAt', 'TIMESTAMP(3)'],
+  ['lastEmailAttemptAt', 'TIMESTAMP(3)'],
+  ['emailError', 'TEXT'],
+  ['reminderSentAt', 'TIMESTAMP(3)'],
+];
+
+function invitationHealStatements(schema: string | null): string[] {
+  const t = (table: string) => (schema ? `"${schema}"."${table}"` : `"${table}"`);
+  const stmts: string[] = [];
+  for (const [col, type] of INVITATION_HEAL_COLUMNS) {
+    stmts.push(`ALTER TABLE ${t('MeetingInvitation')} ADD COLUMN IF NOT EXISTS "${col}" ${type}`);
+  }
+  if (schema) {
+    for (const stmt of invitationHealStatements(null)) stmts.push(stmt);
+  }
+  return stmts;
+}
+
+async function invitationsWithHeal<T>(db: unknown, fn: () => Promise<T>): Promise<T> {
+  const client = db as { $executeRawUnsafe: (query: string) => Promise<unknown> };
+  const schema = getClientSchema(db as object);
+  try {
+    return await fn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/column .* does not exist|does not exist in the current database/i.test(msg)) {
+      throw err;
+    }
+    for (const stmt of invitationHealStatements(schema)) {
+      try {
+        await client.$executeRawUnsafe(stmt);
+      } catch {
+        /* ownership fallback below, same as the minutes heal */
+      }
+    }
+    if (schema) {
+      const platform = getPlatformDb() as unknown as { $executeRawUnsafe: (query: string) => Promise<unknown> };
+      const qualified = invitationHealStatements(schema).filter((s) => s.includes(`"${schema}".`));
+      for (const stmt of qualified) {
+        try {
+          await platform.$executeRawUnsafe(stmt);
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+    return await fn(); // retry once after the heal
+  }
+}
+
 /* Typed control-flow markers so a wrapped minutes query can surface its own
  * HTTP status (404/409) instead of the generic 500 the heal wrapper would
  * otherwise re-throw. */
@@ -169,6 +231,9 @@ function diagOf(e: unknown): string | undefined {
  *                                                   (multiple employees can submit independently for the
  *                                                    same meeting; all submissions are shared with the
  *                                                    Admin Meeting Minutes page through this table)
+ *
+ *   POST   /api/meetings/invitations/resend        — admin: retry FAILED invitation emails / remind
+ *                                                   non-responders (cooldown-guarded)
  */
 
 type Ctx = { params: Promise<{ path?: string[] }> };
@@ -191,7 +256,9 @@ const WRITE_ROLES = [...ADMIN_ROLES, 'manager'];
 /* Valid RSVP answers for a meeting invitation. */
 const INVITATION_STATUSES = ['invited', 'accepted', 'declined', 'tentative'];
 
-/** Map a MeetingInvitation row to the API shape (Employee-Side Meetings). */
+/** Map a MeetingInvitation row to the API shape (Employee-Side Meetings).
+ * The email-delivery fields are optional on older databases (pre-sync rows
+ * read back with their schema defaults), so they map defensively. */
 function mapInvitation(r: Record<string, unknown>) {
   return {
     id: r.id as string,
@@ -201,6 +268,26 @@ function mapInvitation(r: Record<string, unknown>) {
     respondedAt: r.respondedAt ? new Date(r.respondedAt as Date).toISOString() : null,
     createdAt: r.createdAt ? new Date(r.createdAt as Date).toISOString() : nowIso(),
     updatedAt: r.updatedAt ? new Date(r.updatedAt as Date).toISOString() : nowIso(),
+    emailStatus: (r.emailStatus as string) || 'pending', // pending | sent | failed
+    emailSentAt: r.emailSentAt ? new Date(r.emailSentAt as Date).toISOString() : null,
+    lastEmailAttemptAt: r.lastEmailAttemptAt ? new Date(r.lastEmailAttemptAt as Date).toISOString() : null,
+    emailError: (r.emailError as string) || null,
+    reminderSentAt: r.reminderSentAt ? new Date(r.reminderSentAt as Date).toISOString() : null,
+  };
+}
+
+/** Sum two email-delivery summaries (the update path can send both an
+ * invite for new participants and an update email for the rest). */
+function mergeSummaries(
+  a: Awaited<ReturnType<typeof sendMeetingInvitationEmails>>,
+  b: Awaited<ReturnType<typeof sendMeetingInvitationEmails>>,
+): Awaited<ReturnType<typeof sendMeetingInvitationEmails>> {
+  return {
+    attempted: a.attempted + b.attempted,
+    sent: a.sent + b.sent,
+    failed: a.failed + b.failed,
+    pending: a.pending + b.pending,
+    skipped: a.skipped + b.skipped,
   };
 }
 
@@ -516,6 +603,9 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
   const userId = String((decoded as Record<string, unknown>).userId || '');
   const role = String((decoded as Record<string, unknown>).role || 'employee');
   const email = String((decoded as Record<string, unknown>).email || '');
+  /* Tenant id from the trusted session — used for the invitation emails'
+   * in-app notifications and tenant branding. */
+  const jwtTenantId = String((decoded as Record<string, unknown>).tenantId || '');
 
   /* ---- resolve the caller's employee record + company scope ----
    * Two-phase lookup (the same pattern /api/auth/login and /api/auth/me
@@ -672,6 +762,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           lastName: true,
           avatar: true,
           companyId: true,
+          email: true,
           designation: { select: { title: true } },
           department: { select: { name: true } },
         },
@@ -687,6 +778,9 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           department: ((e.department as Record<string, unknown> | null)?.name as string) || 'General',
           initials: initialsOf(name),
           hue: hueOf(String(e.id)),
+          /* Official email (Meeting Invitations) — shown on the admin's
+           * attendee response tracking list. */
+          email: (e.email as string) || '',
         };
       });
 
@@ -704,6 +798,7 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           department: ((me.department as Record<string, unknown> | null)?.name as string) || 'General',
           initials: initialsOf(meName),
           hue: hueOf(myEmployeeId),
+          email: '',
         });
       }
 
@@ -713,12 +808,15 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
       const allRooms = (await db.meetingRoom.findMany({ orderBy: { name: 'asc' } })) as unknown as Record<string, unknown>[];
 
       /* Invitation responses for the snapshot's meetings (Employee-Side
-       * Meetings). Real rows are returned as stored; participants without
-       * a row yet are synthesized as 'invited' so admin screens always see
+       * Meetings + Meeting Invitations delivery tracking). Real rows are
+       * returned as stored; participants without a row yet are synthesized
+       * as 'invited' with delivery 'pending' so admin screens always see
        * the effective RSVP state without any write-on-read. */
       const stateMeetingIds = meetings.map((m) => String(m.id));
       const invitationRows = stateMeetingIds.length
-        ? ((await db.meetingInvitation.findMany({ where: { meetingId: { in: stateMeetingIds } } })) as unknown as Record<string, unknown>[])
+        ? ((await invitationsWithHeal(db, () =>
+            db.meetingInvitation.findMany({ where: { meetingId: { in: stateMeetingIds } } })
+          )) as unknown as Record<string, unknown>[])
         : [];
       const invIndex = new Map(invitationRows.map((r) => [`${r.meetingId}|${r.employeeId}`, r]));
       const invitations: Record<string, unknown>[] = [];
@@ -739,6 +837,11 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
                   respondedAt: null,
                   createdAt: m.createdAt ? new Date(m.createdAt as Date).toISOString() : nowIso(),
                   updatedAt: m.updatedAt ? new Date(m.updatedAt as Date).toISOString() : nowIso(),
+                  emailStatus: 'pending',
+                  emailSentAt: null,
+                  lastEmailAttemptAt: null,
+                  emailError: null,
+                  reminderSentAt: null,
                 }
           );
         }
@@ -814,17 +917,46 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         });
         /* Auto-generate the invitation rows for every selected participant
          * (shown to them on the Employee-Side Meetings dashboard). */
+        let createdPids: string[] = [];
         try {
-          const createdPids = cleanParticipantIds(parseJsonArray(created.participants));
+          createdPids = cleanParticipantIds(parseJsonArray(created.participants));
           if (createdPids.length > 0) {
-            await db.meetingInvitation.createMany({
-              data: createdPids.map((employeeId) => ({ meetingId: created.id, employeeId, status: 'invited' })),
-              skipDuplicates: true,
-            });
+            await invitationsWithHeal(db, () =>
+              db.meetingInvitation.createMany({
+                data: createdPids.map((employeeId) => ({ meetingId: created.id, employeeId, status: 'invited' })),
+                skipDuplicates: true,
+              })
+            );
           }
         } catch { /* best-effort — never block the create */ }
 
-        return json({ meeting: mapMeeting(created as unknown as Record<string, unknown>) }, 201);
+        /* ─── Automatic invitation emails (Meeting Invitations feature) ───
+         * The meeting is SAVED at this point — email delivery is strictly
+         * after-the-fact and best-effort: a failed send is recorded on the
+         * invitation row (emailStatus 'failed'/'pending' + reason) and can
+         * be retried by the admin; it can never roll the meeting back.
+         * Duplicate sends are impossible: 'invite' mode only touches rows
+         * whose emailStatus is still 'pending'. */
+        let emailDelivery: Record<string, number> | undefined;
+        if (createdPids.length > 0) {
+          try {
+            const nowParts = await serverNowParts(request);
+            const summary = await sendMeetingInvitationEmails({
+              db,
+              meetingId: created.id,
+              mode: 'invite',
+              employeeIds: createdPids,
+              tenantId: jwtTenantId || undefined,
+              origin: originFromRequest(request),
+              tz: nowParts.tz,
+            });
+            emailDelivery = { ...summary };
+          } catch (e) {
+            console.error('[meetings] invitation emails failed (meeting stays scheduled):', e instanceof Error ? e.message : e);
+          }
+        }
+
+        return json({ meeting: mapMeeting(created as unknown as Record<string, unknown>), ...(emailDelivery ? { emailDelivery } : {}) }, 201);
       } catch (e) {
         console.error('[meetings] create meeting error:', e);
         return bad('Could not create the meeting.', 500);
@@ -882,17 +1014,55 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         });
         /* Participants added by this edit receive their invitation rows
          * (idempotent — existing responses are never overwritten). */
+        let updatedPids: string[] = [];
+        let newPids: string[] = [];
         try {
-          const updatedPids = Array.from(new Set(parseJsonArray(updated.participants).map(String)));
+          updatedPids = Array.from(new Set(parseJsonArray(updated.participants).map(String)));
+          const prevPids = new Set(cleanParticipantIds(parseJsonArray(existing.participants)));
+          newPids = updatedPids.filter((p) => !prevPids.has(p));
           if (updatedPids.length > 0) {
-            await db.meetingInvitation.createMany({
-              data: updatedPids.map((employeeId) => ({ meetingId: id, employeeId, status: 'invited' })),
-              skipDuplicates: true,
-            });
+            await invitationsWithHeal(db, () =>
+              db.meetingInvitation.createMany({
+                data: updatedPids.map((employeeId) => ({ meetingId: id, employeeId, status: 'invited' })),
+                skipDuplicates: true,
+              })
+            );
           }
         } catch { /* best-effort */ }
 
-        return json({ meeting: mapMeeting(updated as unknown as Record<string, unknown>) });
+        /* ─── Invitation emails on edit (Meeting Invitations feature) ───
+         * Newly added participants receive the invitation email; when the
+         * meeting details actually changed, every CONTINUING participant
+         * receives an update email (the 'update' mode is only reached when
+         * details differ — a no-op re-save sends nothing). */
+        let emailDelivery: Record<string, number> | undefined;
+        try {
+          let summary: Awaited<ReturnType<typeof sendMeetingInvitationEmails>> | undefined;
+          if (newPids.length > 0) {
+            summary = await sendMeetingInvitationEmails({
+              db, meetingId: id, mode: 'invite', employeeIds: newPids,
+              tenantId: jwtTenantId || undefined, origin: originFromRequest(request),
+            });
+          }
+          const changedNote = meetingChanged(existing as unknown as Record<string, unknown>, updated as unknown as Record<string, unknown>);
+          if (changedNote) {
+            const continuing = updatedPids.filter((p) => !newPids.includes(p));
+            if (continuing.length > 0) {
+              const nowParts = await serverNowParts(request);
+              const upd = await sendMeetingInvitationEmails({
+                db, meetingId: id, mode: 'update', employeeIds: continuing,
+                tenantId: jwtTenantId || undefined, origin: originFromRequest(request),
+                changedNote, tz: nowParts.tz,
+              });
+              summary = summary ? mergeSummaries(summary, upd) : upd;
+            }
+          }
+          if (summary) emailDelivery = { ...summary };
+        } catch (e) {
+          console.error('[meetings] invitation emails on update failed (meeting stays updated):', e instanceof Error ? e.message : e);
+        }
+
+        return json({ meeting: mapMeeting(updated as unknown as Record<string, unknown>), ...(emailDelivery ? { emailDelivery } : {}) });
       } catch (e) {
         console.error('[meetings] update meeting error:', e);
         return bad('Could not update the meeting.', 500);
@@ -938,6 +1108,20 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
           where: { id },
           data: { status, ...(attendance ? { attendance: JSON.stringify(attendance) } : {}) },
         });
+
+        /* ─── Cancellation notice (Meeting Invitations feature) ───
+         * Emailed only on the actual scheduled → cancelled TRANSITION, so
+         * repeated calls with the same status never re-send. */
+        if (status === 'cancelled' && String(existing.status || '') !== 'cancelled') {
+          try {
+            await sendMeetingInvitationEmails({
+              db, meetingId: id, mode: 'cancel',
+              tenantId: jwtTenantId || undefined, origin: originFromRequest(request),
+            });
+          } catch (e) {
+            console.error('[meetings] cancellation emails failed (meeting stays cancelled):', e instanceof Error ? e.message : e);
+          }
+        }
         return json({ meeting: mapMeeting(updated as unknown as Record<string, unknown>) });
       } catch (e) {
         console.error('[meetings] set status error:', e);
@@ -1440,6 +1624,51 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
     }
   }
 
+  /* ════════ INVITATION EMAIL MANAGEMENT (admin, Meeting Invitations) ═══
+   *
+   *   POST /api/meetings/invitations/resend
+   *     body: { meetingId, mode?: 'resend' | 'reminder', employeeId? }
+   *
+   *   'resend'  — retry every FAILED invitation email of the meeting
+   *               (optionally just one employee's).
+   *   'reminder'— nudge the attendees who still haven't responded
+   *               (status 'invited'); cooldown-guarded per invitation row
+   *               so reminders can never spam attendees.
+   *
+   *   Admin/manager only (WRITE_ROLES) — employees get 403. Tenant
+   *   isolation is inherited: `db` is already the caller's tenant DB, so
+   *   only this tenant's meetings can ever be touched.
+   */
+  if (root === 'invitations' && rest[0] === 'resend' && method === 'POST') {
+    if (!canWriteMeetings) return bad('Only administrators and managers can manage invitation emails.', 403);
+    const meetingId = String(input.meetingId ?? '');
+    const mode = String(input.mode ?? 'resend') === 'reminder' ? 'reminder' : 'resend';
+    const employeeId = input.employeeId ? String(input.employeeId) : undefined;
+    if (!meetingId) return bad('meetingId is required.');
+    try {
+      const meeting = await db.meeting.findUnique({ where: { id: meetingId } });
+      if (!meeting) return bad('Meeting not found.', 404);
+      const summary = await sendMeetingInvitationEmails({
+        db,
+        meetingId,
+        mode,
+        ...(employeeId ? { employeeIds: [employeeId] } : {}),
+        tenantId: jwtTenantId || undefined,
+        origin: originFromRequest(request),
+      });
+      const rows = await invitationsWithHeal(db, () =>
+        db.meetingInvitation.findMany({ where: { meetingId } })
+      );
+      return json({
+        summary,
+        invitations: (rows as unknown as Record<string, unknown>[]).map(mapInvitation),
+      });
+    } catch (e) {
+      console.error('[meetings] resend invitations error:', e);
+      return bad('Could not resend the invitation emails.', 500, diagOf(e));
+    }
+  }
+
 
   /* ══════════════ EMPLOYEE-SIDE MEETINGS (/api/meetings/my/*) ══════════
    * The signed-in employee's own, participant-scoped view of the module:
@@ -1497,12 +1726,16 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
             }
           }
           if (seeds.length > 0) {
-            await db.meetingInvitation.createMany({ data: seeds, skipDuplicates: true });
+            await invitationsWithHeal(db, () =>
+              db.meetingInvitation.createMany({ data: seeds, skipDuplicates: true })
+            );
           }
         } catch { /* best-effort */ }
 
         const invitationRows = myMeetingIds.length
-          ? ((await db.meetingInvitation.findMany({ where: { meetingId: { in: myMeetingIds } } })) as unknown as Record<string, unknown>[])
+          ? ((await invitationsWithHeal(db, () =>
+              db.meetingInvitation.findMany({ where: { meetingId: { in: myMeetingIds } } })
+            )) as unknown as Record<string, unknown>[])
           : [];
         const mineMeetings = mine.map(mapMeeting);
         const meetingById = new Map(mineMeetings.map((m) => [m.id as string, m]));
@@ -1602,12 +1835,26 @@ async function dispatch(request: Request, method: string, path: string[]): Promi
         const pids = cleanParticipantIds(parseJsonArray(meeting.participants));
         const invited = pids.includes(myEmployeeId) || String(meeting.organizerId || '') === myEmployeeId;
         if (!invited) return bad('You are not a participant of this meeting.', 403);
+
+        /* Duplicate-submission guard (Meeting Invitations): re-sending the
+         * SAME response is a no-op that returns the existing row untouched —
+         * the original respondedAt is preserved. A CHANGED response updates
+         * the row and stamps the latest time. */
+        const existing = await invitationsWithHeal(db, () =>
+          db.meetingInvitation.findUnique({ where: { meetingId_employeeId: { meetingId, employeeId: myEmployeeId } } })
+        );
+        if (existing && String(existing.status) === status) {
+          return json({ invitation: mapInvitation(existing as unknown as Record<string, unknown>) });
+        }
+
         const respondedAt = status === 'invited' ? null : new Date();
-        const row = await db.meetingInvitation.upsert({
-          where: { meetingId_employeeId: { meetingId, employeeId: myEmployeeId } },
-          create: { meetingId, employeeId: myEmployeeId, status, respondedAt },
-          update: { status, respondedAt },
-        });
+        const row = await invitationsWithHeal(db, () =>
+          db.meetingInvitation.upsert({
+            where: { meetingId_employeeId: { meetingId, employeeId: myEmployeeId } },
+            create: { meetingId, employeeId: myEmployeeId, status, respondedAt },
+            update: { status, respondedAt },
+          })
+        );
         return json({ invitation: mapInvitation(row as unknown as Record<string, unknown>) });
       } catch (e) {
         console.error('[meetings] respond invitation error:', e);

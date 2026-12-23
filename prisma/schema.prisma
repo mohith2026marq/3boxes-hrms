@@ -8858,8 +8858,21 @@ model MeetingInvitation {
   status       String    @default("invited") // invited | accepted | declined | tentative
   respondedAt  DateTime?
 
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  // ─── Invitation email delivery tracking (additive, 2026-12) ───
+  // Per-attendee delivery state for the automatic invitation emails:
+  //   pending — not attempted yet (or no email provider configured)
+  //   sent    — delivered by the email provider
+  //   failed  — provider rejected it; admin can retry via the resend endpoint
+  emailStatus        String    @default("pending") // pending | sent | failed
+  emailSentAt        DateTime?
+  lastEmailAttemptAt DateTime?
+  emailError         String?
+  // Last "reminder" email to a non-responder (RSVP still 'invited') —
+  // cooldown-guarded so reminder emails can never spam attendees.
+  reminderSentAt     DateTime?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   @@unique([meetingId, employeeId])
   @@index([employeeId])
